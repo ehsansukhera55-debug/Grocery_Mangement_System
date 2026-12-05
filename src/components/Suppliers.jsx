@@ -1,7 +1,15 @@
 // src/components/Suppliers.jsx
 import React, { useEffect, useState, useRef } from 'react';
+import Toast, { useToast } from './Toast';
+import { errorMessage } from '../utils/errors';
+import Modal from './Modal';
+import Icon from './Icon';
+import { initialsOf } from '../utils/product';
+import { useConfirm } from './ConfirmDialog';
+import { formatMoney, formatDate } from '../utils/format';
 
 export default function Suppliers() {
+  const [confirmDialog, confirm] = useConfirm();
   const [suppliers, setSuppliers] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterActiveOnly, setFilterActiveOnly] = useState(false);
@@ -31,17 +39,11 @@ export default function Suppliers() {
   const [deleteNotice, setDeleteNotice] = useState({ show: false, message: '' });
 
   // Toast notification
-  const [toast, setToast] = useState({ show: false, message: '', type: 'success' });
+  const [toast, showToast] = useToast();
 
   const searchTimeoutRef = useRef(null);
   const nameInputRef = useRef(null);
 
-  function showToast(message, type = 'success') {
-    setToast({ show: true, message, type });
-    setTimeout(() => {
-      setToast({ show: false, message, type: 'success' });
-    }, 3000);
-  }
 
   useEffect(() => {
     loadSuppliers();
@@ -152,7 +154,7 @@ export default function Suppliers() {
       }
     } catch (err) {
       console.error('Supplier save error', err);
-      setFormError(err.message || 'Error saving supplier');
+      setFormError(errorMessage(err, 'Error saving supplier'));
     } finally {
       setSaving(false);
     }
@@ -163,9 +165,12 @@ export default function Suppliers() {
     const actionName = newActiveState ? 'activate' : 'deactivate';
 
     if (newActiveState === 0) {
-      const confirmDeactivate = window.confirm(
-        `Are you sure you want to deactivate "${s.name}"?\nInactive suppliers will not appear in the Product supplier selector, but all existing product associations will remain intact.`
-      );
+      const confirmDeactivate = await confirm({
+        title: 'Deactivate supplier?',
+        message: `"${s.name}" will no longer appear in the supplier list when adding products or purchases.\nProducts already linked to it stay linked, and you can reactivate it at any time.`,
+        confirmLabel: 'Deactivate',
+        tone: 'danger'
+      });
       if (!confirmDeactivate) return;
     }
 
@@ -178,7 +183,7 @@ export default function Suppliers() {
       }
     } catch (err) {
       console.error('Error toggling supplier status', err);
-      showToast('Error changing supplier status', 'error');
+      showToast(errorMessage(err, 'Error changing supplier status'), 'error');
     }
   }
 
@@ -192,9 +197,12 @@ export default function Suppliers() {
       return;
     }
 
-    const confirmDelete = window.confirm(
-      `Are you sure you want to permanently delete "${s.name}"?\nThis supplier has no active products.`
-    );
+    const confirmDelete = await confirm({
+      title: 'Delete supplier?',
+      message: `"${s.name}" will be permanently deleted. It has no active products.\nThis cannot be undone.`,
+      confirmLabel: 'Delete',
+      tone: 'danger'
+    });
     if (!confirmDelete) return;
 
     try {
@@ -209,10 +217,10 @@ export default function Suppliers() {
       if (err.hasProducts || err.hasPurchases || (err.message && (err.message.includes('cannot be permanently deleted') || err.message.includes('attached to active products') || err.message.includes('cannot be deleted')))) {
         setDeleteNotice({
           show: true,
-          message: err.message || 'This supplier is attached to active products or purchases and cannot be deleted.'
+          message: errorMessage(err, 'This supplier is attached to active products or purchases and cannot be deleted.')
         });
       } else {
-        showToast(err.message || 'Failed to delete supplier', 'error');
+        showToast(errorMessage(err, 'Failed to delete supplier'), 'error');
       }
     }
   }
@@ -231,507 +239,211 @@ export default function Suppliers() {
     }
   }
 
+  const money = formatMoney;
+
   return (
-    <div style={{ padding: 20 }}>
-      {/* Toast Notification */}
-      {toast.show && (
-        <div
-          style={{
-            position: 'fixed',
-            top: '20px',
-            right: '20px',
-            background:
-              toast.type === 'success'
-                ? '#22c55e'
-                : toast.type === 'warning'
-                ? '#f59e0b'
-                : '#ef4444',
-            color: '#fff',
-            padding: '12px 20px',
-            borderRadius: '8px',
-            fontWeight: '600',
-            zIndex: 10000,
-            boxShadow: '0 4px 12px rgba(0,0,0,0.2)',
-            minWidth: '220px'
-          }}
-        >
-          {toast.type === 'success' && '✅ '}
-          {toast.type === 'warning' && '⚠️ '}
-          {toast.type === 'error' && '❌ '}
-          {toast.message}
-        </div>
-      )}
+    <div className="page">
+      <Toast toast={toast} />
 
-      {/* Delete Notice Modal (Protected deletion message) */}
+      {/* Protected deletion message */}
       {deleteNotice.show && (
-        <div
-          style={{
-            position: 'fixed',
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
-            background: 'rgba(0,0,0,0.5)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 10001
-          }}
-          onClick={() => setDeleteNotice({ show: false, message: '' })}
+        <Modal
+          size="sm"
+          title="Cannot Delete Supplier"
+          icon={<span className="modal-icon" style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}><Icon name="alert" /></span>}
+          onClose={() => setDeleteNotice({ show: false, message: '' })}
+          footer={<button type="button" className="btn btn-primary" onClick={() => setDeleteNotice({ show: false, message: '' })}>Understood</button>}
         >
-          <div
-            className="card"
-            style={{ width: 440, maxWidth: '90%', padding: 24, boxShadow: '0 20px 25px -5px rgba(0,0,0,0.1)' }}
-            onClick={e => e.stopPropagation()}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
-              <span style={{ fontSize: 24 }}>⚠️</span>
-              <h3 style={{ margin: 0, color: '#b91c1c' }}>Cannot Delete Supplier</h3>
-            </div>
-            <p style={{ fontSize: 14, color: '#374151', lineHeight: 1.5, margin: '12px 0 20px' }}>
-              {deleteNotice.message}
-            </p>
-            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-              <button
-                className="btn"
-                onClick={() => setDeleteNotice({ show: false, message: '' })}
-              >
-                Understood
-              </button>
-            </div>
-          </div>
-        </div>
+          <p className="muted" style={{ lineHeight: 1.55 }}>{deleteNotice.message}</p>
+        </Modal>
       )}
 
-      {/* Header */}
-      <div className="header">
+      <header className="page-header">
         <div>
-          <h2 style={{ margin: 0 }}>🏷️ Suppliers Management</h2>
-          <div style={{ fontSize: 13, color: '#6b7280', marginTop: 4 }}>
-            Manage product vendors, distributors, and supplier catalogs.
-          </div>
+          <h1 className="page-title">Suppliers</h1>
+          <p className="page-subtitle">Vendors and distributors, and the products each one supplies.</p>
         </div>
-        <button className="btn" onClick={openAddModal} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <span>➕</span> Add Supplier
+        <button type="button" className="btn btn-primary" onClick={openAddModal}>
+          <Icon name="plus" strokeWidth={2} /> Add Supplier
         </button>
-      </div>
+      </header>
 
-      {/* Main Layout: Table + Details Panel */}
-      <div style={{ display: 'flex', gap: 16, marginTop: 16 }}>
-        {/* Left Column: Suppliers Table */}
-        <div style={{ flex: 1 }} className="card">
-          <div style={{ display: 'flex', gap: 12, marginBottom: 16, alignItems: 'center' }}>
-            <div style={{ flex: 1 }}>
-              <input
-                className="no-drag"
-                placeholder="Search by company name, contact person, phone, or email..."
-                value={searchQuery}
-                onChange={handleSearchChange}
-                disabled={modalOpen || deleteNotice.show}
-                onFocus={e => e.target.select?.()}
-                style={{
-                  width: '100%',
-                  padding: '9px 12px',
-                  borderRadius: 6,
-                  border: '1px solid #d1d5db',
-                  fontSize: 14
-                }}
-              />
+      <section className="card stack" aria-label="Supplier list">
+        <div className="row-wrap between">
+          <label className="search-box soft" style={{ flex: '1 1 320px' }}>
+            <Icon name="search" />
+            <input
+              className="no-drag"
+              placeholder="Search by company name, contact person, phone, or email..."
+              aria-label="Search suppliers"
+              value={searchQuery}
+              onChange={handleSearchChange}
+              disabled={modalOpen || deleteNotice.show}
+              onFocus={e => e.target.select?.()}
+            />
+          </label>
+          <label className="checkbox">
+            <input type="checkbox" checked={filterActiveOnly} onChange={e => setFilterActiveOnly(e.target.checked)} />
+            Active only
+          </label>
+        </div>
+
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Company</th>
+                <th>Contact Person</th>
+                <th>Phone</th>
+                <th className="text-center">Products</th>
+                <th>Status</th>
+                <th className="text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {loading && <tr><td colSpan={6} className="empty">Loading suppliers...</td></tr>}
+              {!loading && suppliers.length === 0 && (
+                <tr><td colSpan={6} className="empty">No suppliers found. Click <strong>Add Supplier</strong> to create one.</td></tr>
+              )}
+              {!loading && suppliers.map(s => (
+                <tr key={s.id} style={{ cursor: 'pointer' }} onClick={() => viewSupplierDetails(s)}>
+                  <td>
+                    <div className="row" style={{ gap: 12 }}>
+                      <span className="tile sm tint-teal">{initialsOf(s.name)}</span>
+                      <div style={{ minWidth: 0 }}>
+                        <div className="cell-title">{s.name}</div>
+                        {s.email && <div className="cell-sub">{s.email}</div>}
+                      </div>
+                    </div>
+                  </td>
+                  <td>{s.contact || <span className="faint">—</span>}</td>
+                  <td>{s.phone || <span className="faint">—</span>}</td>
+                  <td className="text-center"><span className={`badge ${s.products_count > 0 ? 'badge-info' : 'badge-neutral'}`}>{s.products_count || 0}</span></td>
+                  <td>{s.is_active ? <span className="badge badge-success">Active</span> : <span className="badge badge-danger">Inactive</span>}</td>
+                  <td onClick={e => e.stopPropagation()}>
+                    <div className="actions">
+                      <button type="button" className="icon-btn" onClick={() => viewSupplierDetails(s)} aria-label={`View ${s.name}`} title="View supplier details"><Icon name="eye" size={17} /></button>
+                      <button type="button" className="icon-btn" onClick={() => openEditModal(s)} aria-label={`Edit ${s.name}`} title="Edit supplier"><Icon name="edit" size={17} /></button>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${s.is_active ? 'btn-danger-ghost' : 'btn-ghost text-success'}`}
+                        onClick={() => handleToggleActive(s)}
+                        title={s.is_active ? 'Deactivate Supplier' : 'Reactivate Supplier'}
+                      >
+                        {s.is_active ? 'Deactivate' : 'Reactivate'}
+                      </button>
+                      <button type="button" className="icon-btn danger" onClick={() => handleDeleteSupplier(s)} aria-label={`Delete ${s.name}`} title="Delete supplier"><Icon name="trash" size={17} /></button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Supplier details & products supplied (opens on View / row click) */}
+      {selectedSupplier && (
+        <Modal
+          size="lg"
+          title={selectedSupplier.name}
+          icon={<span className="tile tint-teal">{initialsOf(selectedSupplier.name)}</span>}
+          onClose={() => setSelectedSupplier(null)}
+          footer={<>
+            <button type="button" className="btn btn-secondary left" onClick={() => handleToggleActive(selectedSupplier)}>
+              <Icon name="power" size={16} /> {selectedSupplier.is_active ? 'Deactivate' : 'Reactivate'}
+            </button>
+            <button type="button" className="btn btn-secondary" onClick={() => openEditModal(selectedSupplier)}><Icon name="edit" size={16} /> Edit</button>
+            <button type="button" className="btn btn-primary" onClick={() => setSelectedSupplier(null)}>Close</button>
+          </>}
+        >
+          <div className="row-wrap" style={{ gap: 8 }}>
+            {selectedSupplier.is_active ? <span className="badge badge-success">Active</span> : <span className="badge badge-danger">Inactive</span>}
+            <span className="small faint">Vendor since {formatDate(selectedSupplier.created_at)}</span>
+          </div>
+
+          <div className="split" style={{ gap: 16 }}>
+            <div style={{ flex: '1 1 300px', minWidth: 0 }}>
+              <div className="detail-row"><span>Contact Person</span><span>{selectedSupplier.contact || '—'}</span></div>
+              <div className="detail-row"><span>Phone</span><span>{selectedSupplier.phone || '—'}</span></div>
+              {selectedSupplier.email && <div className="detail-row"><span>Email</span><span>{selectedSupplier.email}</span></div>}
+              {selectedSupplier.address && <div className="detail-row"><span>Address</span><span>{selectedSupplier.address}</span></div>}
+              {selectedSupplier.notes && <div className="note-box" style={{ marginTop: 8 }}><strong>Notes:</strong> {selectedSupplier.notes}</div>}
             </div>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, color: '#4b5563', cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={filterActiveOnly}
-                onChange={e => setFilterActiveOnly(e.target.checked)}
-              />
-              Active only
+            <div className="card card-tight stat-card" style={{ flex: '0 1 200px', background: 'var(--surface-2)', alignSelf: 'flex-start' }}>
+              <span className="stat-label">Associated Products</span>
+              <span className="stat-value sm text-primary">{supplierProducts.length}</span>
+            </div>
+          </div>
+
+          <div>
+            <h3 className="card-title" style={{ marginBottom: 8 }}><Icon name="box" /> Products Supplied</h3>
+            <div style={{ maxHeight: 320, overflowY: 'auto' }}>
+              {loadingProducts && <div className="empty-state">Loading products...</div>}
+              {!loadingProducts && supplierProducts.length === 0 && <div className="empty-state">No products currently linked to this supplier.</div>}
+              {!loadingProducts && supplierProducts.length > 0 && (
+                <table className="table compact">
+                  <thead><tr><th>Product</th><th className="text-right">Stock</th><th className="text-right">Cost</th><th className="text-right">Price</th></tr></thead>
+                  <tbody>
+                    {supplierProducts.map(p => (
+                      <tr key={p.id}>
+                        <td><div style={{ fontWeight: 600 }}>{p.name}</div><div className="cell-sub">{p.category || 'General'}{p.sku ? ` · ${p.sku}` : ''}</div></td>
+                        <td className="text-right num">{p.stock_qty}</td>
+                        <td className="text-right num muted">{money(p.purchase_price)}</td>
+                        <td className="text-right num strong text-success">{money(p.price)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* Add / Edit Supplier (opens only from Add Supplier or Edit) */}
+      {modalOpen && (
+        <Modal
+          title={modalMode === 'add' ? 'Add New Supplier' : 'Edit Supplier'}
+          icon={<span className="modal-icon tint-teal"><Icon name={modalMode === 'add' ? 'truck' : 'edit'} /></span>}
+          onClose={() => setModalOpen(false)}
+          onSubmit={handleFormSubmit}
+          footer={<>
+            <button type="button" className="btn btn-secondary" onClick={() => setModalOpen(false)} disabled={saving}>Cancel</button>
+            <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? 'Saving...' : modalMode === 'add' ? 'Save Supplier' : 'Update Supplier'}</button>
+          </>}
+        >
+          {formError && <div className="alert alert-error"><Icon name="alert" /><div className="grow">{formError}</div></div>}
+          <label className="field">
+            <span className="field-label">Company Name *</span>
+            <input ref={nameInputRef} className="input no-drag" required placeholder="e.g. Nestlé Pakistan" value={formData.name} onChange={e => setFormData({ ...formData, name: e.target.value })} onFocus={e => e.target.select?.()} />
+          </label>
+          <div className="grid-2">
+            <label className="field">
+              <span className="field-label">Contact Person</span>
+              <input className="input no-drag" placeholder="e.g. Ahmed Khan" value={formData.contact} onChange={e => setFormData({ ...formData, contact: e.target.value })} onFocus={e => e.target.select?.()} />
+            </label>
+            <label className="field">
+              <span className="field-label">Phone Number</span>
+              <input className="input no-drag" placeholder="e.g. 03001234567" value={formData.phone} onChange={e => setFormData({ ...formData, phone: e.target.value })} onFocus={e => e.target.select?.()} />
             </label>
           </div>
-
-          <div style={{ overflowX: 'auto' }}>
-            <table className="table" style={{ width: '100%' }}>
-              <thead>
-                <tr>
-                  <th>Company</th>
-                  <th>Contact Person</th>
-                  <th>Phone</th>
-                  <th style={{ textAlign: 'center' }}>Products</th>
-                  <th>Status</th>
-                  <th style={{ textAlign: 'center' }}>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {loading && (
-                  <tr>
-                    <td colSpan={6} style={{ textAlign: 'center', padding: 24, color: '#6b7280' }}>
-                      Loading suppliers...
-                    </td>
-                  </tr>
-                )}
-                {!loading && suppliers.length === 0 && (
-                  <tr>
-                    <td colSpan={6} style={{ textAlign: 'center', padding: 32, color: '#9ca3af' }}>
-                      No suppliers found. Click <strong>+ Add Supplier</strong> to create one.
-                    </td>
-                  </tr>
-                )}
-                {!loading &&
-                  suppliers.map(s => {
-                    const isSelected = selectedSupplier?.id === s.id;
-                    return (
-                      <tr
-                        key={s.id}
-                        style={{
-                          background: isSelected ? '#eff6ff' : undefined,
-                          cursor: 'pointer'
-                        }}
-                        onClick={() => viewSupplierDetails(s)}
-                      >
-                        <td>
-                          <div style={{ fontWeight: 600, color: '#111827' }}>{s.name}</div>
-                          {s.email && <div style={{ fontSize: 12, color: '#6b7280' }}>{s.email}</div>}
-                        </td>
-                        <td>{s.contact || <span style={{ color: '#9ca3af' }}>—</span>}</td>
-                        <td>{s.phone || <span style={{ color: '#9ca3af' }}>—</span>}</td>
-                        <td style={{ textAlign: 'center' }}>
-                          <span
-                            style={{
-                              background: s.products_count > 0 ? '#e0f2fe' : '#f3f4f6',
-                              color: s.products_count > 0 ? '#0369a1' : '#6b7280',
-                              padding: '2px 8px',
-                              borderRadius: 12,
-                              fontSize: 12,
-                              fontWeight: 700
-                            }}
-                          >
-                            {s.products_count || 0}
-                          </span>
-                        </td>
-                        <td>
-                          <span
-                            style={{
-                              display: 'inline-block',
-                              padding: '2px 8px',
-                              borderRadius: 12,
-                              fontSize: 11,
-                              fontWeight: 600,
-                              background: s.is_active ? '#dcfce7' : '#fee2e2',
-                              color: s.is_active ? '#15803d' : '#b91c1c'
-                            }}
-                          >
-                            {s.is_active ? 'Active' : 'Inactive'}
-                          </span>
-                        </td>
-                        <td style={{ textAlign: 'center' }} onClick={e => e.stopPropagation()}>
-                          <div style={{ display: 'flex', gap: 6, justifyContent: 'center' }}>
-                            <button
-                              className="btn secondary"
-                              style={{ padding: '4px 8px', fontSize: 12 }}
-                              onClick={() => viewSupplierDetails(s)}
-                              title="View Supplier Details"
-                            >
-                              👁️ View
-                            </button>
-                            <button
-                              className="btn secondary"
-                              style={{ padding: '4px 8px', fontSize: 12 }}
-                              onClick={() => openEditModal(s)}
-                              title="Edit Supplier"
-                            >
-                              ✏️ Edit
-                            </button>
-                            <button
-                              className="btn secondary"
-                              style={{
-                                padding: '4px 8px',
-                                fontSize: 12,
-                                color: s.is_active ? '#b45309' : '#15803d'
-                              }}
-                              onClick={() => handleToggleActive(s)}
-                              title={s.is_active ? 'Deactivate Supplier' : 'Reactivate Supplier'}
-                            >
-                              {s.is_active ? 'Deactivate' : 'Reactivate'}
-                            </button>
-                            <button
-                              className="btn"
-                              style={{
-                                padding: '4px 8px',
-                                fontSize: 12,
-                                background: '#ef4444'
-                              }}
-                              onClick={() => handleDeleteSupplier(s)}
-                              title="Delete Supplier"
-                            >
-                              🗑️ Delete
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        {/* Right Column: Supplier Details & Products Supplied Drawer */}
-        {selectedSupplier && (
-          <div style={{ width: 400 }} className="card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: '1px solid #f0f2f5', paddingBottom: 12 }}>
-              <div>
-                <h3 style={{ margin: 0 }}>{selectedSupplier.name}</h3>
-                <div style={{ fontSize: 12, color: '#6b7280', marginTop: 2 }}>
-                  Vendor since {new Date(selectedSupplier.created_at).toLocaleDateString()}
-                </div>
-              </div>
-              <button
-                className="btn secondary"
-                style={{ padding: '2px 8px', fontSize: 12 }}
-                onClick={() => setSelectedCustomer ? setSelectedSupplier(null) : setSelectedSupplier(null)}
-              >
-                ✕ Close
-              </button>
-            </div>
-
-            {/* Profile Overview */}
-            <div style={{ padding: '12px 0', borderBottom: '1px solid #f0f2f5', fontSize: 13 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
-                <span style={{ color: '#6b7280' }}>Contact Person:</span>
-                <strong>{selectedSupplier.contact || '—'}</strong>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
-                <span style={{ color: '#6b7280' }}>Phone:</span>
-                <strong>{selectedSupplier.phone || '—'}</strong>
-              </div>
-              {selectedSupplier.email && (
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
-                  <span style={{ color: '#6b7280' }}>Email:</span>
-                  <span>{selectedSupplier.email}</span>
-                </div>
-              )}
-              {selectedSupplier.address && (
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
-                  <span style={{ color: '#6b7280' }}>Address:</span>
-                  <span style={{ textAlign: 'right', maxWidth: '60%' }}>{selectedSupplier.address}</span>
-                </div>
-              )}
-              {selectedSupplier.notes && (
-                <div style={{ marginTop: 6, padding: 8, background: '#f8fafc', borderRadius: 6, fontSize: 12, color: '#475569' }}>
-                  <strong>Notes:</strong> {selectedSupplier.notes}
-                </div>
-              )}
-            </div>
-
-            {/* Products Count Indicator */}
-            <div style={{ background: '#f0f9ff', border: '1px solid #e0f2fe', padding: 10, borderRadius: 8, textAlign: 'center', margin: '14px 0' }}>
-              <div style={{ fontSize: 11, color: '#0369a1', fontWeight: 600 }}>Associated Products</div>
-              <div style={{ fontSize: 20, fontWeight: 700, color: '#0284c7', marginTop: 2 }}>
-                {supplierProducts.length}
-              </div>
-            </div>
-
-            {/* Products Supplied List */}
-            <h4 style={{ margin: '12px 0 8px' }}>📦 Products Supplied</h4>
-            <div style={{ maxHeight: 320, overflowY: 'auto' }}>
-              {loadingProducts && (
-                <div style={{ textAlign: 'center', padding: 16, color: '#6b7280', fontSize: 13 }}>
-                  Loading products...
-                </div>
-              )}
-              {!loadingProducts && supplierProducts.length === 0 && (
-                <div style={{ textAlign: 'center', padding: 20, color: '#9ca3af', fontSize: 13 }}>
-                  No products currently linked to this supplier.
-                </div>
-              )}
-              {!loadingProducts && supplierProducts.map(p => (
-                <div
-                  key={p.id}
-                  style={{
-                    padding: '8px 10px',
-                    borderBottom: '1px solid #f1f5f9',
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    borderRadius: 6
-                  }}
-                  className="hover-row"
-                >
-                  <div>
-                    <div style={{ fontWeight: 600, fontSize: 13 }}>{p.name}</div>
-                    <div style={{ fontSize: 11, color: '#6b7280' }}>
-                      {p.category || 'General'} {p.sku ? `• SKU: ${p.sku}` : ''}
-                    </div>
-                  </div>
-                  <div style={{ textAlign: 'right' }}>
-                    <div style={{ fontSize: 12, color: '#6b7280' }}>
-                      Cost: <strong>Rs {Number(p.purchase_price || 0).toFixed(2)}</strong>
-                    </div>
-                    <div style={{ fontSize: 12, color: '#15803d', fontWeight: 600 }}>
-                      Price: Rs {Number(p.price || 0).toFixed(2)}
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Add / Edit Supplier Modal */}
-      {modalOpen && (
-        <div
-          className="modal-backdrop no-drag"
-          style={{
-            position: 'fixed',
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
-            background: 'rgba(0,0,0,0.5)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 9999,
-            pointerEvents: 'auto'
-          }}
-          onClick={() => setModalOpen(false)}
-        >
-          <div
-            className="card no-drag"
-            style={{ width: 440, maxWidth: '90%', padding: 24, boxShadow: '0 20px 25px -5px rgba(0,0,0,0.1)', pointerEvents: 'auto' }}
-            onClick={e => e.stopPropagation()}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-              <h3 style={{ margin: 0 }}>
-                {modalMode === 'add' ? '➕ Add New Supplier' : '✏️ Edit Supplier'}
-              </h3>
-              <button
-                className="btn secondary"
-                style={{ padding: '2px 8px', fontSize: 14 }}
-                onClick={() => setModalOpen(false)}
-              >
-                ✕
-              </button>
-            </div>
-
-            {formError && (
-              <div style={{ background: '#fee2e2', color: '#b91c1c', padding: 8, borderRadius: 6, fontSize: 13, marginBottom: 12 }}>
-                ⚠️ {formError}
-              </div>
-            )}
-
-            <form onSubmit={handleFormSubmit}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <div>
-                  <label style={{ fontSize: 12, fontWeight: 600, color: '#374151', display: 'block', marginBottom: 4 }}>
-                    Company Name *
-                  </label>
-                  <input
-                    ref={nameInputRef}
-                    className="no-drag"
-                    required
-                    placeholder="e.g. Nestlé Pakistan"
-                    value={formData.name}
-                    onChange={e => setFormData({ ...formData, name: e.target.value })}
-                    onFocus={e => e.target.select?.()}
-                    style={{ width: '100%', padding: 8, borderRadius: 6, border: '1px solid #d1d5db' }}
-                  />
-                </div>
-
-                <div>
-                  <label style={{ fontSize: 12, fontWeight: 600, color: '#374151', display: 'block', marginBottom: 4 }}>
-                    Contact Person
-                  </label>
-                  <input
-                    className="no-drag"
-                    placeholder="e.g. Ahmed Khan"
-                    value={formData.contact}
-                    onChange={e => setFormData({ ...formData, contact: e.target.value })}
-                    onFocus={e => e.target.select?.()}
-                    style={{ width: '100%', padding: 8, borderRadius: 6, border: '1px solid #d1d5db' }}
-                  />
-                </div>
-
-                <div>
-                  <label style={{ fontSize: 12, fontWeight: 600, color: '#374151', display: 'block', marginBottom: 4 }}>
-                    Phone Number
-                  </label>
-                  <input
-                    className="no-drag"
-                    placeholder="e.g. 03001234567"
-                    value={formData.phone}
-                    onChange={e => setFormData({ ...formData, phone: e.target.value })}
-                    onFocus={e => e.target.select?.()}
-                    style={{ width: '100%', padding: 8, borderRadius: 6, border: '1px solid #d1d5db' }}
-                  />
-                </div>
-
-                <div>
-                  <label style={{ fontSize: 12, fontWeight: 600, color: '#374151', display: 'block', marginBottom: 4 }}>
-                    Email
-                  </label>
-                  <input
-                    className="no-drag"
-                    type="email"
-                    placeholder="e.g. sales@nestle.com.pk"
-                    value={formData.email}
-                    onChange={e => setFormData({ ...formData, email: e.target.value })}
-                    onFocus={e => e.target.select?.()}
-                    style={{ width: '100%', padding: 8, borderRadius: 6, border: '1px solid #d1d5db' }}
-                  />
-                </div>
-
-                <div>
-                  <label style={{ fontSize: 12, fontWeight: 600, color: '#374151', display: 'block', marginBottom: 4 }}>
-                    Address
-                  </label>
-                  <input
-                    className="no-drag"
-                    placeholder="e.g. Industrial Area, Lahore"
-                    value={formData.address}
-                    onChange={e => setFormData({ ...formData, address: e.target.value })}
-                    onFocus={e => e.target.select?.()}
-                    style={{ width: '100%', padding: 8, borderRadius: 6, border: '1px solid #d1d5db' }}
-                  />
-                </div>
-
-                <div>
-                  <label style={{ fontSize: 12, fontWeight: 600, color: '#374151', display: 'block', marginBottom: 4 }}>
-                    Notes
-                  </label>
-                  <textarea
-                    className="no-drag"
-                    rows={2}
-                    placeholder="e.g. Main distributor for milk and dairy products"
-                    value={formData.notes}
-                    onChange={e => setFormData({ ...formData, notes: e.target.value })}
-                    style={{ width: '100%', padding: 8, borderRadius: 6, border: '1px solid #d1d5db', resize: 'vertical' }}
-                  />
-                </div>
-
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
-                  <button
-                    type="button"
-                    className="btn secondary"
-                    onClick={() => setModalOpen(false)}
-                    disabled={saving}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="btn"
-                    disabled={saving}
-                  >
-                    {saving ? 'Saving...' : modalMode === 'add' ? 'Save Supplier' : 'Update Supplier'}
-                  </button>
-                </div>
-              </div>
-            </form>
-          </div>
-        </div>
+          <label className="field">
+            <span className="field-label">Email</span>
+            <input className="input no-drag" type="email" placeholder="e.g. sales@nestle.com.pk" value={formData.email} onChange={e => setFormData({ ...formData, email: e.target.value })} onFocus={e => e.target.select?.()} />
+          </label>
+          <label className="field">
+            <span className="field-label">Address</span>
+            <input className="input no-drag" placeholder="e.g. Industrial Area, Lahore" value={formData.address} onChange={e => setFormData({ ...formData, address: e.target.value })} onFocus={e => e.target.select?.()} />
+          </label>
+          <label className="field">
+            <span className="field-label">Notes</span>
+            <textarea className="textarea no-drag" rows={2} placeholder="e.g. Main distributor for milk and dairy products" value={formData.notes} onChange={e => setFormData({ ...formData, notes: e.target.value })} />
+          </label>
+        </Modal>
       )}
+
+      {confirmDialog}
     </div>
   );
 }
-

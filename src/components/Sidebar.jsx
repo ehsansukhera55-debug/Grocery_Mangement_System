@@ -1,25 +1,63 @@
 // src/components/Sidebar.jsx
 import React from "react";
+import Icon from "./Icon";
+import { APP_NAME, useStoreProfile } from "../config/store";
+
+// Grouped so the cashier finds things by task: selling vs. stock
+const NAV = [
+  { section: "Overview", items: [{ view: "dashboard", label: "Dashboard", icon: "dashboard" }] },
+  {
+    section: "Selling",
+    items: [
+      { view: "sales", label: "Sales", icon: "cart" },
+      { view: "sales-history", label: "Sales History", icon: "receipt" },
+      { view: "customers", label: "Customers", icon: "users" },
+    ],
+  },
+  {
+    section: "Stock",
+    items: [
+      { view: "products", label: "Products", icon: "box" },
+      { view: "purchases", label: "Purchases", icon: "clipboard" },
+      { view: "suppliers", label: "Suppliers", icon: "truck" },
+    ],
+  },
+];
 
 export default function Sidebar({ active, onNavigate }) {
+  const shop = useStoreProfile();
+
+  const item = ({ view, label, icon }) => (
+    <button
+      key={view}
+      type="button"
+      className={`nav-item ${active === view ? "active" : ""}`}
+      aria-current={active === view ? "page" : undefined}
+      onClick={() => onNavigate(view)}
+    >
+      <Icon name={icon} />
+      {label}
+    </button>
+  );
+
   return (
-    <aside className="sidebar">
-      <div className="logo">
-        <div style={{ width: 36, height: 36, background: "#fff", borderRadius: 6 }}></div>
-        <div>
-          <div>Grocery Store</div>
-          <div style={{ fontSize: 12, opacity: 0.85 }}>Management System</div>
+    <aside className="sidebar" aria-label="Main navigation">
+      <div className="brand">
+        <img src="./icon.png" alt={`${APP_NAME} logo`} />
+        <div style={{ minWidth: 0 }}>
+          <div className="brand-name">{APP_NAME}</div>
+          <div className="brand-shop" title={shop.name || "Point of Sale"}>{shop.name || "Point of Sale"}</div>
         </div>
       </div>
 
-      <div className={`nav-item ${active === "dashboard" ? "active" : ""}`} onClick={() => onNavigate("dashboard")}>📊 Dashboard</div>
-      <div className={`nav-item ${active === "products" ? "active" : ""}`} onClick={() => onNavigate("products")}>🧾 Products</div>
-      <div className={`nav-item ${active === "customers" ? "active" : ""}`} onClick={() => onNavigate("customers")}>👥 Customers</div>
-      <div className={`nav-item ${active === "suppliers" ? "active" : ""}`} onClick={() => onNavigate("suppliers")}>🏷 Suppliers</div>
-      <div className={`nav-item ${active === "purchases" ? "active" : ""}`} onClick={() => onNavigate("purchases")}>🛒 Purchases</div>
-      <div className={`nav-item ${active === "sales" ? "active" : ""}`} onClick={() => onNavigate("sales")}>💳 Sales</div>
-      <div className={`nav-item ${active === "sales-history" ? "active" : ""}`} onClick={() => onNavigate("sales-history")}>📜 Sales History</div>
+      {NAV.map(group => (
+        <React.Fragment key={group.section}>
+          <div className="nav-section">{group.section}</div>
+          {group.items.map(item)}
+        </React.Fragment>
+      ))}
+
+      <div className="nav-bottom">{item({ view: "settings", label: "Settings", icon: "settings" })}</div>
     </aside>
   );
 }
-

@@ -1,26 +1,89 @@
 // src/components/SalesPanel.jsx
 import React, { useEffect, useRef, useState } from 'react';
+import Toast, { useToast } from './Toast';
+import Modal from './Modal';
+import Icon from './Icon';
+import { tintFor, initialsOf } from '../utils/product';
+import { printReceipt } from '../utils/receipt';
+import { errorMessage } from '../utils/errors';
+import { formatMoney } from '../utils/format';
 
-export default function SalesPanel({ isActiveView = true }) {
-  const [products, setProducts] = useState([]);
-  // Active Sale Sessions state
-  const nextSessionNumRef = useRef(2);
-  const [sessions, setSessions] = useState([
-    {
+// Open and held sales are saved on this computer, so a reload or restart doesn't lose them
+const OPEN_SALES_KEY = 'cartly.openSales.v1';
+
+function freshOpenSales() {
+  return {
+    sessions: [{
       id: 'session-1',
       sessionNumber: 1,
       customer: null, // null = Walk-in Customer
       pricingTier: 'retail', // 'retail' or 'wholesale'
       cart: [],
       isHeld: false
-    }
-  ]);
-  const [activeSessionId, setActiveSessionId] = useState('session-1');
+    }],
+    activeSessionId: 'session-1',
+    nextSessionNumber: 2
+  };
+}
+
+function loadOpenSales() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(OPEN_SALES_KEY) || 'null');
+    const sessions = saved?.sessions;
+    const valid = Array.isArray(sessions) && sessions.length > 0 &&
+      sessions.every(s => s && typeof s.id === 'string' && Array.isArray(s.cart));
+    if (!valid) return freshOpenSales();
+
+    // Nothing unfinished (one empty sale): start again from Sale #1
+    if (sessions.length === 1 && sessions[0].cart.length === 0 && !sessions[0].isHeld) return freshOpenSales();
+
+    return {
+      sessions,
+      activeSessionId: sessions.some(s => s.id === saved.activeSessionId) ? saved.activeSessionId : sessions[0].id,
+      nextSessionNumber: Math.max(...sessions.map(s => Number(s.sessionNumber) || 0)) + 1
+    };
+  } catch (_) {
+    return freshOpenSales();
+  }
+}
+
+// onAddProduct(prefill): open Products to add a product the scanner didn't find ({ sku } or { name })
+// pendingCartAddId: a product just added that way, to put in the current sale on return
+export default function SalesPanel({ isActiveView = true, onAddProduct, pendingCartAddId, onPendingCartAddHandled }) {
+  const [products, setProducts] = useState([]);
+  // Active Sale Sessions state (restored from the last run, if any)
+  const [initialOpenSales] = useState(loadOpenSales);
+  const nextSessionNumRef = useRef(initialOpenSales.nextSessionNumber);
+  const [sessions, setSessions] = useState(initialOpenSales.sessions);
+  const [activeSessionId, setActiveSessionId] = useState(initialOpenSales.activeSessionId);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(OPEN_SALES_KEY, JSON.stringify({ sessions, activeSessionId }));
+    } catch (_) { /* storage full or unavailable: carts still work, just aren't kept */ }
+  }, [sessions, activeSessionId]);
+
+  // Double-click guard for Complete Sale: a second click while saving is ignored
+  const savingSaleRef = useRef(false);
+  const [savingSale, setSavingSale] = useState(false);
+
+  // Last scan that matched no product (shown under the scan box)
+  const [unknownScan, setUnknownScan] = useState(null);
+
+  // The cart line a scan or tap just added to, so it can light up briefly
+  const [flash, setFlash] = useState(null); // { id: product_id, at: timestamp }
+  useEffect(() => {
+    if (!flash) return;
+    document.querySelector(`.invoice [data-line="${flash.id}"]`)?.scrollIntoView({ block: 'nearest' });
+  }, [flash]);
   const activeSessionIdRef = useRef(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
 
   // Cancel sale confirmation modal state
   const [cancelModal, setCancelModal] = useState({ show: false, sessionId: null });
+
+  // "Not enough stock" confirmation: lines = [{ name, inStock, inCart }], print = Complete & Print was used
+  const [stockWarning, setStockWarning] = useState({ show: false, lines: [], print: false });
 
   // Active session and derived state
   const activeSession = sessions.find(s => s.id === activeSessionId) || sessions[0];
@@ -188,32 +251,13 @@ export default function SalesPanel({ isActiveView = true }) {
   const [savingNewCustomer, setSavingNewCustomer] = useState(false);
 
   // Toast notification state
-  const [toast, setToast] = useState({
-    show: false,
-    message: '',
-    type: 'success'
-  });
+  const [toast, showToast] = useToast();
 
   const scanInputRef = useRef(null);
   const scanTimeoutRef = useRef(null);
   const lastScanTimeRef = useRef(0);
   const dropdownRef = useRef(null);
 
-  function showToast(message, type = 'success') {
-    setToast({
-      show: true,
-      message,
-      type
-    });
-
-    setTimeout(() => {
-      setToast({
-        show: false,
-        message: '',
-        type: 'success'
-      });
-    }, 3000);
-  }
 
   const quickCustNameInputRef = useRef(null);
 
@@ -232,7 +276,17 @@ export default function SalesPanel({ isActiveView = true }) {
   // Whenever the user navigates into the Sales tab in App.jsx, re-fetch products & customers and restore focus
   useEffect(() => {
     if (isActiveView) {
-      fetchProducts();
+      fetchProducts().then(list => {
+        // Back from adding a product the scanner didn't know: put it in the current sale
+        if (pendingCartAddId) {
+          const added = list.find(p => p.id === pendingCartAddId);
+          if (added) {
+            addProductToCart(added, 1);
+            showToast(`"${added.name}" added to the sale`, 'success');
+          }
+          onPendingCartAddHandled?.();
+        }
+      });
       fetchCustomers();
       restoreFocusToScan(60);
     }
@@ -317,12 +371,17 @@ export default function SalesPanel({ isActiveView = true }) {
 
   function addToCart(prodId, qty = 1) {
     const p = products.find(x => x.id === prodId);
-    if (!p) return;
+    if (p) addProductToCart(p, qty);
+  }
+
+  function addProductToCart(p, qty = 1) {
+    const prodId = p.id;
     const tier = activeSession?.pricingTier || 'retail';
     const effectivePrice = tier === 'wholesale'
       ? (Number(p.wholesale_price) > 0 ? Number(p.wholesale_price) : Number(p.price || 0))
       : Number(p.price || 0);
 
+    setFlash({ id: prodId, at: Date.now() });
     setCart(prev => {
       const found = prev.find(c => c.product_id === prodId);
       if (found) {
@@ -339,125 +398,90 @@ export default function SalesPanel({ isActiveView = true }) {
   }
 
   function updateQuantity(product_id, valueStr) {
-    const n = parseInt(valueStr || '0');
-    setCart(prev => prev.map(c => c.product_id === product_id ? { ...c, quantity: isNaN(n) ? 0 : n } : c));
+    // An empty box while typing is kept as 0 (blocked at checkout); negatives and decimals are not allowed
+    const n = parseInt(valueStr, 10);
+    const qty = isNaN(n) || n < 0 ? 0 : n;
+    setCart(prev => prev.map(c => c.product_id === product_id ? { ...c, quantity: qty } : c));
+  }
+
+  function stockFor(product_id) {
+    const p = products.find(x => x.id === product_id);
+    return p ? Number(p.stock_qty) : null;
   }
 
   function total() {
     return cart.reduce((s, i) => s + (i.unit_price * i.quantity), 0);
   }
 
+  // Prints the current cart before it is saved (no bill number yet)
   function printBill() {
-    const billWindow = window.open('', '', 'width=400,height=700');
-
-    billWindow.document.write(`
-      <html>
-      <head>
-        <title>Nirala Store Bill</title>
-        <style>
-          body{
-            font-family: Arial, sans-serif;
-            padding:15px;
-            font-size:14px;
-          }
-
-          .center{
-            text-align:center;
-          }
-
-          hr{
-            border:none;
-            border-top:1px dashed #000;
-            margin:8px 0;
-          }
-
-          table{
-            width:100%;
-            border-collapse:collapse;
-          }
-
-          td{
-            padding:4px 0;
-          }
-
-          .total{
-            font-size:18px;
-            font-weight:bold;
-          }
-        </style>
-      </head>
-      <body>
-
-        <div class="center">
-          <h2>Nirala Store</h2>
-          <div>0321-4874815</div>
-          <div>Call & WhatsApp</div>
-        </div>
-
-        <hr>
-
-        <div>
-          Customer: ${selectedCustomer ? selectedCustomer.name : 'Walk-in Customer'}
-        </div>
-        ${selectedCustomer && selectedCustomer.phone ? `<div>Phone: ${selectedCustomer.phone}</div>` : ''}
-        <div>
-          Pricing: ${activeSession?.pricingTier === 'wholesale' ? 'Wholesale' : 'Retail'}
-        </div>
-        <div>
-          Date: ${new Date().toLocaleString()}
-        </div>
-
-        <hr>
-
-        <table>
-          ${cart.map(item => `
-            <tr>
-              <td>${item.name} x ${item.quantity}</td>
-              <td style="text-align:right">
-                Rs ${(item.quantity * item.unit_price).toFixed(2)}
-              </td>
-            </tr>
-          `).join('')}
-        </table>
-
-        <hr>
-
-        <div class="total">
-          Total: Rs ${total().toFixed(2)}
-        </div>
-
-        <hr>
-
-        <div class="center">
-          Thank You For Shopping!
-        </div>
-
-      </body>
-      </html>
-    `);
-
-    billWindow.document.close();
-    billWindow.focus();
-    billWindow.print();
-    billWindow.close();
+    const ok = printReceipt({
+      date: new Date().toISOString(),
+      customer_name: selectedCustomer ? selectedCustomer.name : 'Walk-in Customer',
+      customer_phone: selectedCustomer?.phone,
+      pricing_tier: activeSession?.pricingTier,
+      total_amount: total(),
+      items: cart
+    });
+    if (!ok) showToast('Could not open the print window', 'error');
   }
 
-  async function submitSale() {
+  // Complete Sale / Complete & Print. A second click while the first is still saving is ignored,
+  // so a double-click can never record the same sale twice.
+  async function submitSale(options) {
+    if (savingSaleRef.current) return;
+    savingSaleRef.current = true;
+    setSavingSale(true);
+    try {
+      await saveSale(options);
+    } finally {
+      savingSaleRef.current = false;
+      setSavingSale(false);
+    }
+  }
+
+  // print: also print the saved sale (with its bill number) afterwards.
+  // allowOversell: the cashier already confirmed selling more than is in stock.
+  async function saveSale({ print = false, allowOversell = false } = {}) {
     if (!cart.length) {
       restoreFocusToScan();
       showToast('Cart is empty', 'warning');
       return;
     }
 
+    const zeroLine = cart.find(i => !(Number(i.quantity) > 0));
+    if (zeroLine) {
+      showToast(`Enter a quantity for "${zeroLine.name}" or remove it from the cart`, 'warning');
+      restoreFocusToScan();
+      return;
+    }
+
+    if (!allowOversell) {
+      const latest = await fetchProducts(); // check against the latest stock, not the list loaded earlier
+      const short = cart
+        .map(i => {
+          const p = latest.find(x => x.id === i.product_id);
+          return p && i.quantity > Number(p.stock_qty)
+            ? { name: i.name, inStock: Number(p.stock_qty), inCart: i.quantity }
+            : null;
+        })
+        .filter(Boolean);
+      if (short.length > 0) {
+        setStockWarning({ show: true, lines: short, print });
+        return;
+      }
+    }
+
     const sale = {
       customer_id: selectedCustomer ? selectedCustomer.id : null,
       customer_name: selectedCustomer ? selectedCustomer.name : 'Walk-in Customer',
       date: new Date().toISOString(),
-      total_amount: Number(total() || 0),
       pricing_tier: activeSession?.pricingTier || 'retail',
+      allow_oversell: allowOversell,
+      // The total is calculated by the backend from these lines
       items: cart.map(i => ({
         product_id: i.product_id,
-        quantity: Number(i.quantity || 0),
+        quantity: Number(i.quantity),
         unit_price: Number(i.unit_price || 0)
       }))
     };
@@ -467,20 +491,20 @@ export default function SalesPanel({ isActiveView = true }) {
 
       // Remove completed sale session and switch to next available (or create a fresh one)
       closeSession(activeSessionId);
-
-      // refresh products and stats (best-effort)
       fetchProducts();
-      try { await window.api.stats.get(); } catch (_) {}
-
       showToast(`Sale #${saleId} saved successfully`, 'success');
+
+      if (print) {
+        const details = await window.api.sales.getDetails(saleId);
+        if (!details || !printReceipt(details)) {
+          showToast(`Sale #${saleId} saved, but the receipt could not be printed. Reprint it from Sales History.`, 'warning');
+        }
+      }
       restoreFocusToScan(60);
 
     } catch (err) {
       console.error('Error saving sale', err);
-      const cleanMsg = err.message
-        ? err.message.replace(/^Error invoking remote method '[^']+':\s*/i, '').replace(/^SqliteError:\s*/i, '')
-        : 'Error saving sale';
-      showToast(cleanMsg, 'error');
+      showToast(errorMessage(err, 'Error saving sale'), 'error');
       restoreFocusToScan(60);
     }
   }
@@ -524,11 +548,21 @@ export default function SalesPanel({ isActiveView = true }) {
                     products.find(p => (p.name || '').toLowerCase() === s);
 
     if (matched) {
+      setUnknownScan(null);
       addToCart(matched.id, 1);
-      restoreFocusToScan(30);
     } else {
-      restoreFocusToScan(30);
+      // Tell the cashier instead of silently doing nothing
+      setUnknownScan(value.trim());
     }
+    restoreFocusToScan(30);
+  }
+
+  function handleAddUnknownProduct() {
+    const value = unknownScan;
+    setUnknownScan(null);
+    // A scanned code (letters/digits, no spaces) becomes the barcode; typed words become the name
+    const looksLikeBarcode = /^[A-Za-z0-9._-]+$/.test(value) && /\d/.test(value);
+    onAddProduct?.(looksLikeBarcode ? { sku: value } : { name: value });
   }
 
   async function handleQuickAddCustomer(e) {
@@ -558,15 +592,23 @@ export default function SalesPanel({ isActiveView = true }) {
       restoreFocusToScan(60);
     } catch (err) {
       console.error('Failed to create customer', err);
-      setNewCustomerError(err.message || 'Error creating customer');
+      setNewCustomerError(errorMessage(err, 'Error creating customer'));
     } finally {
       setSavingNewCustomer(false);
     }
   }
 
+  const [categoryFilter, setCategoryFilter] = useState('All');
+
+  // Category chips come from the products' own categories
+  const categories = ['All', ...Array.from(new Set(products.map(p => (p.category || '').trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b))];
+  const activeCategory = categories.includes(categoryFilter) ? categoryFilter : 'All';
+
   const filteredProducts = products.filter(p =>
-    (p.name || '').toLowerCase().includes(query.toLowerCase()) ||
-    (p.sku || '').toLowerCase().includes(query.toLowerCase())
+    (activeCategory === 'All' || (p.category || '').trim() === activeCategory) && (
+      (p.name || '').toLowerCase().includes(query.toLowerCase()) ||
+      (p.sku || '').toLowerCase().includes(query.toLowerCase())
+    )
   );
 
   const filteredCustomers = customers.filter(c => {
@@ -578,710 +620,415 @@ export default function SalesPanel({ isActiveView = true }) {
     );
   });
 
+  const isWholesale = activeSession?.pricingTier === 'wholesale';
+  const itemCount = cart.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
+  const priceFor = p => (isWholesale
+    ? (Number(p.wholesale_price) > 0 ? Number(p.wholesale_price) : Number(p.price || 0))
+    : Number(p.price || 0));
+
   return (
-    <>
-      {toast.show && (
-        <div
-          style={{
-            position: 'fixed',
-            top: '20px',
-            right: '20px',
-            background:
-              toast.type === 'success'
-                ? '#22c55e'
-                : toast.type === 'warning'
-                ? '#f59e0b'
-                : '#ef4444',
-            color: '#fff',
-            padding: '12px 20px',
-            borderRadius: '8px',
-            fontWeight: '600',
-            zIndex: 9999,
-            boxShadow: '0 4px 12px rgba(0,0,0,0.2)',
-            minWidth: '220px'
-          }}
+    <div className="page" style={{ maxWidth: 1440 }}>
+      <Toast toast={toast} />
+
+      {/* Not Enough Stock Confirmation */}
+      {stockWarning.show && (
+        <Modal
+          size="sm"
+          icon={<span className="modal-icon tint-amber"><Icon name="box" /></span>}
+          title="Not Enough Stock"
+          onClose={() => { setStockWarning({ show: false, lines: [], print: false }); restoreFocusToScan(50); }}
+          footer={<>
+            <button type="button" className="btn btn-secondary" onClick={() => { setStockWarning({ show: false, lines: [], print: false }); restoreFocusToScan(50); }}>Go Back</button>
+            <button
+              type="button"
+              className="btn btn-warning"
+              onClick={() => {
+                const print = stockWarning.print;
+                setStockWarning({ show: false, lines: [], print: false });
+                submitSale({ print, allowOversell: true });
+              }}
+            >
+              Sell Anyway
+            </button>
+          </>}
         >
-          {toast.type === 'success' && '✅ '}
-          {toast.type === 'warning' && '⚠️ '}
-          {toast.type === 'error' && '❌ '}
-          {toast.message}
-        </div>
+          <p className="muted">The system shows less stock than this sale needs:</p>
+          <ul style={{ margin: 0, paddingLeft: 20, lineHeight: 1.7 }}>
+            {stockWarning.lines.map(l => (
+              <li key={l.name}><strong>{l.name}</strong>: {l.inStock} in stock, {l.inCart} in cart</li>
+            ))}
+          </ul>
+          <p className="small faint" style={{ lineHeight: 1.5 }}>
+            If the items are physically here, the stock count is probably out of date. You can still complete
+            the sale; the stock will go below zero until you correct it in Products or record a purchase.
+          </p>
+        </Modal>
       )}
 
-      {/* Cancel Sale Confirmation Modal */}
+      {/* Cancel Sale Confirmation */}
       {cancelModal.show && (
-        <div
-          style={{
-            position: 'fixed',
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
-            background: 'rgba(0,0,0,0.5)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 10001
-          }}
-          onClick={() => setCancelModal({ show: false, sessionId: null })}
+        <Modal
+          size="sm"
+          icon={<span className="modal-icon tint-pink" style={{ background: 'var(--danger-soft)', color: 'var(--danger)' }}><Icon name="trash" /></span>}
+          title="Cancel Sale?"
+          onClose={() => setCancelModal({ show: false, sessionId: null })}
+          footer={<>
+            <button type="button" className="btn btn-secondary" onClick={() => setCancelModal({ show: false, sessionId: null })}>Keep Sale</button>
+            <button type="button" className="btn btn-danger" onClick={() => closeSession(cancelModal.sessionId)}>Cancel Sale</button>
+          </>}
         >
-          <div
-            className="card"
-            style={{ width: 420, maxWidth: '90%', padding: 24, boxShadow: '0 20px 25px -5px rgba(0,0,0,0.1)' }}
-            onClick={e => e.stopPropagation()}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
-              <span style={{ fontSize: 24 }}>🗑️</span>
-              <h3 style={{ margin: 0, color: '#b91c1c' }}>Cancel Sale?</h3>
-            </div>
-            <p style={{ fontSize: 14, color: '#374151', lineHeight: 1.5, margin: '12px 0 20px' }}>
-              All items currently in this cart will be removed. This cannot be undone.
-            </p>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              <button
-                className="btn secondary"
-                onClick={() => setCancelModal({ show: false, sessionId: null })}
-              >
-                Keep Sale
-              </button>
-              <button
-                className="btn"
-                style={{ background: '#ef4444' }}
-                onClick={() => closeSession(cancelModal.sessionId)}
-              >
-                Cancel Sale
-              </button>
-            </div>
-          </div>
-        </div>
+          <p className="muted" style={{ lineHeight: 1.5 }}>All items currently in this cart will be removed. This cannot be undone.</p>
+        </Modal>
       )}
 
-      {/* Active Sales / Open Carts Switcher Bar */}
-      <div
-        className="card"
-        style={{
-          padding: '10px 14px',
-          marginBottom: 14,
-          background: '#fff',
-          display: 'flex',
-          alignItems: 'center',
-          gap: 10,
-          overflowX: 'auto'
-        }}
-      >
-        <div style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', color: '#6b7280', letterSpacing: '0.5px', whiteSpace: 'nowrap' }}>
-          Active Sales ({sessions.length}/10):
-        </div>
-
-        <div style={{ display: 'flex', gap: 8, flex: 1, overflowX: 'auto', alignItems: 'center' }}>
+      {/* Header + open sales */}
+      <header className="row-wrap" style={{ gap: 10 }}>
+        <h1 className="page-title" style={{ marginRight: 8 }}>Sales</h1>
+        <span className="small faint" style={{ marginRight: 4 }}>Active Sales ({sessions.length}/10)</span>
+        <div className="row-wrap" style={{ gap: 8, flex: 1, minWidth: 0 }}>
           {sessions.map(s => {
             const isActive = s.id === activeSessionId;
-            const itemCount = s.cart.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
+            const count = s.cart.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
             const saleTotal = s.cart.reduce((sum, item) => sum + (item.unit_price * item.quantity), 0);
-            const custName = s.customer ? s.customer.name : 'Walk-in';
-
             return (
               <div
                 key={s.id}
-                onClick={() => handleSwitchSession(s.id)}
+                className="row"
                 style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 8,
-                  padding: '6px 12px',
-                  borderRadius: 8,
-                  cursor: 'pointer',
-                  border: isActive ? '2px solid #2563eb' : '1px solid #e5e7eb',
-                  background: isActive ? '#eff6ff' : s.isHeld ? '#fef3c7' : '#f9fafb',
-                  transition: 'all 0.15s ease',
-                  userSelect: 'none',
-                  minWidth: 150
+                  gap: 2, paddingRight: 4, borderRadius: 12, background: isActive ? 'var(--surface)' : s.isHeld ? 'var(--warning-soft)' : 'var(--surface)',
+                  border: isActive ? '2px solid var(--primary)' : '1px solid var(--border)'
                 }}
-                title={s.isHeld ? 'Held Sale — click to resume' : `Switch to Sale #${s.sessionNumber}`}
               >
-                <div style={{ flex: 1 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                    <span style={{ fontSize: 12 }}>{s.customer ? '👤' : '🛒'}</span>
-                    <span
-                      style={{
-                        fontSize: 13,
-                        fontWeight: isActive ? 700 : 600,
-                        color: isActive ? '#1d4ed8' : '#1f2937',
-                        maxWidth: 130,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap'
-                      }}
-                      title={s.customer ? `${s.customer.name} (Sale #${s.sessionNumber})` : `Walk-in Customer (Sale #${s.sessionNumber})`}
-                    >
-                      {custName}
-                    </span>
-                    {s.isHeld && (
-                      <span
-                        style={{
-                          fontSize: 10,
-                          background: '#f59e0b',
-                          color: '#fff',
-                          padding: '1px 4px',
-                          borderRadius: 4,
-                          fontWeight: 700
-                        }}
-                      >
-                        HELD
-                      </span>
-                    )}
-                  </div>
-                  <div style={{ fontSize: 11, color: '#6b7280', marginTop: 2 }}>
-                    {itemCount} {itemCount === 1 ? 'item' : 'items'} • Rs {saleTotal.toFixed(0)} • {s.pricingTier === 'wholesale' ? '📦 Wholesale' : '🛍️ Retail'}
-                  </div>
-                </div>
-
-                {/* Close / Abandon Tab button */}
                 <button
                   type="button"
-                  onClick={e => {
-                    e.stopPropagation();
-                    handlePromptCancelSale(s.id);
-                  }}
-                  style={{
-                    background: 'transparent',
-                    border: 'none',
-                    color: '#9ca3af',
-                    fontSize: 14,
-                    cursor: 'pointer',
-                    padding: '2px 4px',
-                    borderRadius: 4,
-                    lineHeight: 1
-                  }}
-                  onMouseEnter={e => e.currentTarget.style.color = '#ef4444'}
-                  onMouseLeave={e => e.currentTarget.style.color = '#9ca3af'}
-                  title="Close / Cancel this sale"
+                  onClick={() => handleSwitchSession(s.id)}
+                  aria-current={isActive ? 'true' : undefined}
+                  title={s.isHeld ? 'Held sale — click to open it' : `Switch to Sale #${s.sessionNumber}`}
+                  style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 1, border: 0, background: 'transparent', padding: '6px 4px 6px 12px', minHeight: 44, cursor: 'pointer', font: 'inherit', color: 'var(--text)', textAlign: 'left' }}
                 >
-                  ✕
+                  <span className="row" style={{ gap: 6, fontSize: 13, fontWeight: isActive ? 700 : 600 }}>
+                    <Icon name={s.customer ? 'user' : 'cart'} size={14} />
+                    <span style={{ maxWidth: 130, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.customer ? s.customer.name : 'Walk-in'}</span>
+                    {s.isHeld && <span className="badge badge-warning" style={{ fontSize: 10 }}>Held</span>}
+                  </span>
+                  <span style={{ fontSize: 11, color: 'var(--faint)' }}>
+                    #{s.sessionNumber} · {count} {count === 1 ? 'item' : 'items'} · {formatMoney(saleTotal)}{s.pricingTier === 'wholesale' ? ' · Wholesale' : ''}
+                  </span>
+                </button>
+                <button type="button" className="icon-btn danger" style={{ width: 30, height: 30 }} onClick={() => handlePromptCancelSale(s.id)} aria-label={`Close Sale #${s.sessionNumber}`} title="Close / cancel this sale">
+                  <Icon name="x" size={14} strokeWidth={2} />
                 </button>
               </div>
             );
           })}
+          <button type="button" className="btn btn-dashed" onClick={handleCreateNewSale} disabled={sessions.length >= 10} title={sessions.length >= 10 ? 'Maximum 10 active sales reached' : 'Start another sale'}>
+            <Icon name="plus" size={16} strokeWidth={2} /> New Sale
+          </button>
         </div>
+      </header>
 
-        <button
-          className="btn"
-          onClick={handleCreateNewSale}
-          disabled={sessions.length >= 10}
-          style={{
-            whiteSpace: 'nowrap',
-            padding: '6px 14px',
-            fontSize: 13,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6
-          }}
-          title={sessions.length >= 10 ? 'Maximum 10 active sales reached' : 'Create new customer sale session'}
-        >
-          <span>➕</span> New Sale
-        </button>
-      </div>
+      <div className="split" style={{ gap: 20 }}>
+        {/* Products & scanner */}
+        <section className="card stack" aria-label="Products" style={{ flex: '3 1 520px', minWidth: 0, padding: 18 }}>
+          <label className="search-box soft lg">
+            <Icon name="barcode" size={20} />
+            <input
+              ref={scanInputRef}
+              className="no-drag"
+              aria-label="Scan a barcode or search products"
+              placeholder="Scan barcode (auto) or type & pause to search..."
+              value={query}
+              onChange={e => { if (unknownScan) setUnknownScan(null); handleScanChange(e); }}
+              onKeyDown={handleScanKeyDown}
+              disabled={!isActiveView || addCustomerModalOpen || cancelModal.show || stockWarning.show}
+              tabIndex={!isActiveView ? -1 : 0}
+            />
+            <span className="kbd">Enter</span>
+          </label>
 
-      <div style={{ display: 'flex', gap: 16 }}>
-        {/* Left: Products catalog & scanner */}
-        <div style={{ flex: 1 }} className="card">
-          <h3>Products</h3>
-          <input
-            ref={scanInputRef}
-            className="no-drag"
-            placeholder="Scan barcode (auto) or type & pause to search..."
-            value={query}
-            onChange={handleScanChange}
-            onKeyDown={handleScanKeyDown}
-            disabled={!isActiveView || addCustomerModalOpen || cancelModal.show}
-            tabIndex={!isActiveView ? -1 : 0}
-            style={{ width: '100%', padding: 8, marginBottom: 8, borderRadius: 6, border: '1px solid #ddd' }}
-          />
+          {/* Scan that matched no product */}
+          {unknownScan && (
+            <div className="alert alert-warning" style={{ alignItems: 'center' }}>
+              <Icon name="alert" />
+              <div className="grow">No product found for "<strong>{unknownScan}</strong>"</div>
+              {onAddProduct && (
+                <button type="button" className="btn btn-primary btn-sm" onClick={handleAddUnknownProduct}>
+                  <Icon name="plus" size={16} strokeWidth={2} /> Add as New Product
+                </button>
+              )}
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setUnknownScan(null); restoreFocusToScan(); }}>Dismiss</button>
+            </div>
+          )}
 
-          <div style={{ marginTop: 8, display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 8 }}>
+          {categories.length > 2 && (
+            <div className="row-wrap" role="group" aria-label="Category" style={{ gap: 8 }}>
+              {categories.map(c => (
+                <button key={c} type="button" className={`chip ${activeCategory === c ? 'active' : ''}`} aria-pressed={activeCategory === c} onClick={() => { setCategoryFilter(c); restoreFocusToScan(); }}>{c}</button>
+              ))}
+            </div>
+          )}
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(170px, 1fr))', gap: 12 }}>
             {filteredProducts.map(p => {
-              const isWholesale = activeSession?.pricingTier === 'wholesale';
-              const effectivePrice = isWholesale
-                ? (Number(p.wholesale_price) > 0 ? Number(p.wholesale_price) : Number(p.price || 0))
-                : Number(p.price || 0);
-
+              const stock = Number(p.stock_qty);
+              const low = stock > 0 && stock <= Number(p.reorder_level || 0);
               return (
-                <div key={p.id} style={{ padding: 8, border: '1px solid #eef3fb', borderRadius: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <div style={{ fontWeight: 600 }}>{p.name}</div>
-                  <div style={{ fontSize: 12, color: '#6b7280' }}>{p.category || '—'}</div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 8 }}>
-                    <div>
-                      <div style={{ fontWeight: 700, color: isWholesale ? '#7c3aed' : '#111827' }}>
-                        Rs {effectivePrice.toFixed(2)}
-                      </div>
-                      {isWholesale && (
-                        <div style={{ fontSize: 10, color: Number(p.wholesale_price) > 0 ? '#7c3aed' : '#9ca3af', fontWeight: 600 }}>
-                          {Number(p.wholesale_price) > 0 ? '📦 Wholesale' : 'Retail price (no W.S)'}
-                        </div>
-                      )}
-                    </div>
-                    <button className="btn" onClick={() => addToCart(p.id, 1)}>Add</button>
-                  </div>
-                </div>
+                <button
+                  key={p.id}
+                  type="button"
+                  className="card clickable product-card"
+                  onClick={() => { addToCart(p.id, 1); restoreFocusToScan(30); }}
+                  aria-label={`Add ${p.name} to the sale`}
+                  style={{ display: 'flex', flexDirection: 'column', alignItems: 'stretch', gap: 10, padding: 12, textAlign: 'left', font: 'inherit', color: 'inherit', borderRadius: 14 }}
+                >
+                  <span className={`tile ${tintFor(p.category)}`}>{initialsOf(p.name)}</span>
+                  <span style={{ fontWeight: 600, lineHeight: 1.3 }}>{p.name}</span>
+                  <span className="row between" style={{ gap: 6 }}>
+                    <span>
+                      <span className={`num strong ${isWholesale && Number(p.wholesale_price) > 0 ? 'text-purple' : ''}`} style={{ fontSize: 15 }}>{formatMoney(priceFor(p))}</span>
+                      {isWholesale && Number(p.wholesale_price) <= 0 && <span className="small faint" style={{ display: 'block', fontSize: 10 }}>Retail price (no W.S)</span>}
+                    </span>
+                    {stock <= 0
+                      ? <span className="badge badge-danger" style={{ fontSize: 11 }}>{stock < 0 ? `${stock}` : 'Out'}</span>
+                      : low
+                        ? <span className="badge badge-warning" style={{ fontSize: 11 }}>{stock} left</span>
+                        : <span className="badge badge-neutral" style={{ fontSize: 11 }}>{stock} in stock</span>}
+                  </span>
+                </button>
               );
             })}
           </div>
-        </div>
+          {filteredProducts.length === 0 && (
+            <div className="empty-state">{products.length === 0 ? 'No products yet. Add them on the Products screen.' : 'No products match your search.'}</div>
+          )}
+        </section>
 
-        {/* Right: Invoice & Cart panel */}
-        <div style={{ width: 380 }} className="invoice card">
-          <h3>Invoice</h3>
+        {/* Invoice */}
+        <section className="card stack invoice" aria-label="Invoice" style={{ flex: '2 1 360px', minWidth: 0, padding: '18px 20px' }}>
+          <div className="row between">
+            <h2 className="card-title" style={{ fontSize: 17 }}>Invoice</h2>
+            <span className="small muted">Sale #{activeSession?.sessionNumber}{activeSession?.isHeld ? ' · on hold' : ''}</span>
+          </div>
 
-          {/* Customer Selector Section */}
-          <div style={{ marginBottom: 12 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-              <label style={{ fontSize: 12, fontWeight: 600, color: '#374151' }}>Customer</label>
-              <button
-                type="button"
-                className="btn secondary"
-                style={{ padding: '2px 8px', fontSize: 11, cursor: 'pointer' }}
-                onClick={() => {
-                  setNewCustomerError('');
-                  setAddCustomerModalOpen(true);
-                }}
-              >
-                ➕ Add Customer
+          {/* Customer */}
+          <div className="stack-sm">
+            <div className="row between">
+              <span className="field-label">Customer</span>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setNewCustomerError(''); setAddCustomerModalOpen(true); }}>
+                <Icon name="userPlus" size={16} /> Add Customer
               </button>
             </div>
-
             {selectedCustomer ? (
-              /* Selected Registered Customer Card */
-              <div
-                style={{
-                  background: '#eff6ff',
-                  border: '1px solid #bfdbfe',
-                  borderRadius: 6,
-                  padding: '8px 10px',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center'
-                }}
-              >
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span style={{ fontWeight: 700, fontSize: 13, color: '#1e40af' }}>
-                      👤 {selectedCustomer.name}
-                    </span>
-                    {selectedCustomer.customer_type === 'wholesale' ? (
-                      <span style={{ fontSize: 10, fontWeight: 700, background: '#f5f3ff', color: '#7c3aed', border: '1px solid #ddd6fe', padding: '1px 6px', borderRadius: 8 }}>
-                        📦 Wholesale
-                      </span>
-                    ) : (
-                      <span style={{ fontSize: 10, fontWeight: 600, background: '#dbeafe', color: '#1d4ed8', border: '1px solid #bfdbfe', padding: '1px 6px', borderRadius: 8 }}>
-                        🛍️ Retail
-                      </span>
-                    )}
+              <div className="row between" style={{ background: 'var(--primary-soft)', border: '1px solid #c9d8fd', borderRadius: 12, padding: '8px 10px 8px 12px' }}>
+                <div style={{ minWidth: 0 }}>
+                  <div className="row" style={{ gap: 6 }}>
+                    <span className="strong" style={{ color: '#1e3a8a' }}>{selectedCustomer.name}</span>
+                    {selectedCustomer.customer_type === 'wholesale'
+                      ? <span className="badge badge-purple" style={{ fontSize: 11 }}>Wholesale</span>
+                      : <span className="badge badge-info" style={{ fontSize: 11 }}>Retail</span>}
                   </div>
-                  <div style={{ fontSize: 11, color: '#3b82f6', marginTop: 2 }}>
-                    {selectedCustomer.phone ? `📞 ${selectedCustomer.phone}` : 'No phone number'}
-                  </div>
+                  <div className="small" style={{ color: '#1d4ed8', marginTop: 2 }}>{selectedCustomer.phone || 'No phone number'}</div>
                 </div>
-                <button
-                  type="button"
-                  className="btn secondary"
-                  style={{ padding: '2px 8px', fontSize: 11 }}
-                  onClick={() => setSelectedCustomer(null)}
-                  title="Switch back to Walk-in Customer"
-                >
-                  Walk-in
-                </button>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSelectedCustomer(null)} title="Switch back to Walk-in Customer">Walk-in</button>
               </div>
             ) : (
-              /* Customer Dropdown / Search Selector */
               <div ref={dropdownRef} style={{ position: 'relative' }}>
                 <button
                   type="button"
-                  className="no-drag"
+                  className="btn btn-secondary btn-block no-drag"
+                  style={{ justifyContent: 'space-between', fontWeight: 500 }}
                   onClick={() => setCustomerDropdownOpen(!customerDropdownOpen)}
-                  style={{
-                    width: '100%',
-                    padding: '8px 10px',
-                    borderRadius: 6,
-                    border: '1px solid #d1d5db',
-                    background: '#fff',
-                    textAlign: 'left',
-                    fontSize: 13,
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    cursor: 'pointer'
-                  }}
+                  aria-expanded={customerDropdownOpen}
                 >
-                  <span style={{ fontWeight: 500, color: '#374151' }}>🛒 Walk-in Customer</span>
-                  <span style={{ fontSize: 10, color: '#6b7280' }}>▼</span>
+                  <span className="row" style={{ gap: 8 }}><Icon name="user" /> Walk-in Customer</span>
+                  <Icon name="chevronDown" size={16} />
                 </button>
-
                 {customerDropdownOpen && (
-                  <div
-                    style={{
-                      position: 'absolute',
-                      top: '100%',
-                      left: 0,
-                      right: 0,
-                      background: '#fff',
-                      border: '1px solid #d1d5db',
-                      borderRadius: 6,
-                      boxShadow: '0 10px 15px -3px rgba(0,0,0,0.1)',
-                      zIndex: 50,
-                      marginTop: 4,
-                      maxHeight: 220,
-                      overflowY: 'auto'
-                    }}
-                  >
-                    <div style={{ padding: 6, borderBottom: '1px solid #f1f5f9' }}>
+                  <div className="card" style={{ position: 'absolute', top: 'calc(100% + 4px)', left: 0, right: 0, zIndex: 50, padding: 6, maxHeight: 280, overflowY: 'auto', boxShadow: 'var(--shadow-lg)' }}>
+                    <label className="search-box soft" style={{ minHeight: 38, marginBottom: 4 }}>
+                      <Icon name="search" size={16} />
                       <input
                         className="no-drag"
                         placeholder="Search by name or phone..."
                         value={customerSearchQuery}
                         onChange={e => setCustomerSearchQuery(e.target.value)}
                         onFocus={e => e.target.select?.()}
-                        style={{ width: '100%', padding: 6, borderRadius: 4, border: '1px solid #ddd', fontSize: 12 }}
+                        autoFocus
                       />
-                    </div>
-                    <div
-                      style={{
-                        padding: '8px 10px',
-                        cursor: 'pointer',
-                        fontSize: 13,
-                        borderBottom: '1px solid #f8fafc',
-                        fontWeight: 600,
-                        background: '#f8fafc'
-                      }}
-                      onClick={() => {
-                        setSelectedCustomer(null);
-                        setCustomerDropdownOpen(false);
-                        setCustomerSearchQuery('');
-                      }}
+                    </label>
+                    <button
+                      type="button"
+                      className="nav-item"
+                      style={{ color: 'var(--text)', fontWeight: 600, minHeight: 40 }}
+                      onClick={() => { setSelectedCustomer(null); setCustomerDropdownOpen(false); setCustomerSearchQuery(''); }}
                     >
-                      🛒 Walk-in Customer (Default)
-                    </div>
+                      <Icon name="cart" size={16} /> Walk-in Customer (Default)
+                    </button>
                     {filteredCustomers.map(c => (
-                      <div
+                      <button
                         key={c.id}
-                        style={{
-                          padding: '8px 10px',
-                          cursor: 'pointer',
-                          fontSize: 13,
-                          borderBottom: '1px solid #f8fafc'
-                        }}
-                        className="hover-row"
+                        type="button"
+                        className="nav-item"
+                        style={{ color: 'var(--text)', minHeight: 48, flexDirection: 'column', alignItems: 'stretch', justifyContent: 'center', gap: 0 }}
                         onClick={() => {
                           setSelectedCustomer(c);
                           setCustomerDropdownOpen(false);
                           setCustomerSearchQuery('');
                           if (c.customer_type === 'wholesale') {
                             togglePricingTier('wholesale');
-                            showToast(`Wholesale customer selected: Pricing switched to Wholesale`, 'info');
+                            showToast('Wholesale customer selected: Pricing switched to Wholesale', 'info');
                           }
                         }}
                       >
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                          <span style={{ fontWeight: 600, color: '#111827' }}>{c.name}</span>
-                          {c.customer_type === 'wholesale' ? (
-                            <span style={{ fontSize: 10, fontWeight: 700, background: '#f5f3ff', color: '#7c3aed', border: '1px solid #ddd6fe', padding: '1px 6px', borderRadius: 8 }}>
-                              📦 Wholesale
-                            </span>
-                          ) : (
-                            <span style={{ fontSize: 10, fontWeight: 600, background: '#eff6ff', color: '#2563eb', border: '1px solid #bfdbfe', padding: '1px 6px', borderRadius: 8 }}>
-                              🛍️ Retail
-                            </span>
-                          )}
-                        </div>
-                        <div style={{ fontSize: 11, color: '#6b7280' }}>
-                          {c.phone || c.email || 'Registered customer'}
-                        </div>
-                      </div>
+                        <span className="row between"><span style={{ fontWeight: 600 }}>{c.name}</span>{c.customer_type === 'wholesale' ? <span className="badge badge-purple" style={{ fontSize: 10 }}>Wholesale</span> : <span className="badge badge-info" style={{ fontSize: 10 }}>Retail</span>}</span>
+                        <span className="small faint">{c.phone || c.email || 'Registered customer'}</span>
+                      </button>
                     ))}
-                    {filteredCustomers.length === 0 && (
-                      <div style={{ padding: 10, fontSize: 12, color: '#9ca3af', textAlign: 'center' }}>
-                        No matching customer
-                      </div>
-                    )}
+                    {filteredCustomers.length === 0 && <div className="empty-state" style={{ padding: 12 }}>No matching customer</div>}
                   </div>
                 )}
               </div>
             )}
           </div>
 
-          {/* Pricing Tier Selector (Retail vs Wholesale) */}
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              padding: '6px 10px',
-              marginBottom: 12,
-              background: activeSession?.pricingTier === 'wholesale' ? '#faf5ff' : '#f8fafc',
-              borderRadius: 6,
-              border: activeSession?.pricingTier === 'wholesale' ? '1px solid #e9d5ff' : '1px solid #e2e8f0'
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span style={{ fontSize: 13 }}>{activeSession?.pricingTier === 'wholesale' ? '📦' : '🏷️'}</span>
-              <span style={{ fontSize: 12, fontWeight: 700, color: activeSession?.pricingTier === 'wholesale' ? '#6b21a8' : '#334155' }}>
-                Pricing: {activeSession?.pricingTier === 'wholesale' ? 'Wholesale' : 'Retail'}
-              </span>
-            </div>
-            <div style={{ display: 'flex', gap: 4 }}>
-              <button
-                type="button"
-                className="btn"
-                style={{
-                  padding: '3px 10px',
-                  fontSize: 11,
-                  fontWeight: 600,
-                  background: activeSession?.pricingTier !== 'wholesale' ? '#2563eb' : '#f1f5f9',
-                  color: activeSession?.pricingTier !== 'wholesale' ? '#fff' : '#475569',
-                  border: activeSession?.pricingTier !== 'wholesale' ? 'none' : '1px solid #cbd5e1'
-                }}
-                onClick={() => togglePricingTier('retail')}
-                title="Sell at regular Retail prices"
-              >
-                🛍️ Retail
-              </button>
-              <button
-                type="button"
-                className="btn"
-                style={{
-                  padding: '3px 10px',
-                  fontSize: 11,
-                  fontWeight: 600,
-                  background: activeSession?.pricingTier === 'wholesale' ? '#7c3aed' : '#f1f5f9',
-                  color: activeSession?.pricingTier === 'wholesale' ? '#fff' : '#475569',
-                  border: activeSession?.pricingTier === 'wholesale' ? 'none' : '1px solid #cbd5e1'
-                }}
-                onClick={() => togglePricingTier('wholesale')}
-                title="Sell at bulk Wholesale prices"
-              >
-                📦 Wholesale
-              </button>
-            </div>
+          {/* Price list */}
+          <div className="segmented block" role="group" aria-label="Price list">
+            <button type="button" className={!isWholesale ? 'active blue' : ''} aria-pressed={!isWholesale} onClick={() => togglePricingTier('retail')} title="Sell at regular Retail prices">Retail prices</button>
+            <button type="button" className={isWholesale ? 'active purple' : ''} aria-pressed={isWholesale} onClick={() => togglePricingTier('wholesale')} title="Sell at bulk Wholesale prices">Wholesale prices</button>
           </div>
 
-          {/* Cart items */}
-          <div style={{ maxHeight: 340, overflowY: 'auto' }}>
-            {cart.length === 0 && <div style={{ color: '#94a3b8', padding: '12px 0' }}>Cart is empty</div>}
-            {cart.map(item => (
-              <div key={item.product_id} style={{ display: 'flex', justifyContent: 'space-between', padding: '6px 0', alignItems: 'center' }}>
-                <div style={{ flex: 1 }}>
-                  <div style={{ fontWeight: 600 }}>{item.name}</div>
-                  <div style={{ fontSize: 12, color: '#6b7280' }}>Rs {Number(item.unit_price).toFixed(2)}</div>
+          {/* Cart lines */}
+          <div style={{ maxHeight: 360, overflowY: 'auto', margin: '0 -4px', padding: '0 4px' }}>
+            {cart.length === 0 && <div className="empty-state">Cart is empty. Scan a barcode or tap a product to start the bill.</div>}
+            {cart.map(item => {
+              const inStock = stockFor(item.product_id);
+              return (
+                <div
+                  // a new key replays the flash on every scan of the same product
+                  key={flash && flash.id === item.product_id ? `${item.product_id}-${flash.at}` : item.product_id}
+                  data-line={item.product_id}
+                  className={`cart-line${flash && flash.id === item.product_id ? ' flash' : ''}`}
+                  style={{ padding: '10px 6px', borderTop: '1px solid var(--line)' }}
+                >
+                  {/* Line 1: the product name gets the full width */}
+                  <div className="row between" style={{ gap: 8, alignItems: 'flex-start' }}>
+                    <div className="grow">
+                      <div style={{ fontWeight: 600, lineHeight: 1.35 }}>{item.name}</div>
+                      {inStock !== null && item.quantity > inStock && (
+                        <div className="small text-warning" style={{ fontWeight: 600, marginTop: 2 }}>
+                          {inStock <= 0 ? 'Out of stock' : `Only ${inStock} in stock`}
+                        </div>
+                      )}
+                    </div>
+                    <button type="button" className="icon-btn danger" style={{ width: 30, height: 30 }} onClick={() => removeFromCart(item.product_id)} aria-label={`Remove ${item.name}`} title="Remove"><Icon name="x" size={16} strokeWidth={2} /></button>
+                  </div>
+                  {/* Line 2: unit price · quantity · line total */}
+                  <div className="row between" style={{ gap: 8, marginTop: 6 }}>
+                    <span className="small faint num">{formatMoney(item.unit_price)} each</span>
+                  <div className="row" style={{ gap: 0, border: '1px solid var(--border)', borderRadius: 10 }}>
+                    <button type="button" className="icon-btn" onClick={() => updateQuantity(item.product_id, String(Math.max(1, Number(item.quantity) - 1)))} aria-label={`One less ${item.name}`}><Icon name="minus" size={16} strokeWidth={2} /></button>
+                    <input
+                      type="number"
+                      min="1"
+                      step="1"
+                      className="no-drag num"
+                      value={String(item.quantity)}
+                      onChange={e => updateQuantity(item.product_id, e.target.value)}
+                      aria-label={`Quantity of ${item.name}`}
+                      title={item.quantity > 0 ? '' : 'Enter a quantity or remove this item'}
+                      style={{ width: 46, minHeight: 36, border: 0, textAlign: 'center', fontWeight: 700, font: '700 14px var(--font)', background: 'transparent', color: 'var(--text)', borderRadius: 6, boxShadow: item.quantity > 0 ? 'none' : 'inset 0 0 0 2px var(--danger)' }}
+                    />
+                    <button type="button" className="icon-btn" onClick={() => updateQuantity(item.product_id, String(Number(item.quantity) + 1))} aria-label={`One more ${item.name}`}><Icon name="plus" size={16} strokeWidth={2} /></button>
+                  </div>
+                  <div className="num strong text-right" style={{ minWidth: 96 }}>{formatMoney(item.unit_price * item.quantity)}</div>
+                  </div>
                 </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <input
-                    type="number"
-                    min="0"
-                    value={String(item.quantity)}
-                    onChange={e => updateQuantity(item.product_id, e.target.value)}
-                    style={{ width: 64, padding: 6, borderRadius: 6, border: '1px solid #ddd' }}
-                  />
-                  <div style={{ width: 100, textAlign: 'right', fontWeight: 700 }}>Rs {(item.unit_price * item.quantity).toFixed(2)}</div>
-                  <button className="btn secondary" onClick={() => removeFromCart(item.product_id)} style={{ marginLeft: 8 }}>Remove</button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
 
-          <hr />
-
-          <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 8 }}>
-            <div style={{ fontWeight: 700 }}>Total</div>
-            <div style={{ fontWeight: 700 }}>Rs {total().toFixed(2)}</div>
-          </div>
-
-          <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button className="btn" style={{ flex: 1 }} onClick={submitSale}>Complete Sale</button>
-              <button className="btn secondary" onClick={printBill}>Print Bill</button>
-            </div>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <button
-                type="button"
-                className="btn secondary"
-                style={{ flex: 1, color: activeSession?.isHeld ? '#15803d' : '#b45309' }}
-                onClick={() => {
-                  if (activeSession?.isHeld) {
-                    handleResumeSale(activeSessionId);
-                  } else {
-                    handleHoldCurrentSale();
-                  }
-                }}
-                title={activeSession?.isHeld ? 'Resume this sale' : 'Put this sale on hold and open another'}
-              >
-                {activeSession?.isHeld ? '▶️ Resume Sale' : '⏸️ Hold Sale'}
-              </button>
-              <button
-                type="button"
-                className="btn secondary"
-                style={{ color: '#ef4444' }}
-                onClick={() => handlePromptCancelSale(activeSessionId)}
-                title="Discard this sale session"
-              >
-                ✕ Cancel Sale
-              </button>
+          {/* Totals */}
+          <div className="stack-sm">
+            <div className="row between muted"><span>Items</span><span className="num">{itemCount}</span></div>
+            <div className="row between" style={{ borderTop: '1px dashed var(--border-strong)', paddingTop: 12, alignItems: 'baseline' }}>
+              <span style={{ fontWeight: 600, fontSize: 15 }}>Total</span>
+              <span className="num" style={{ fontFamily: 'var(--font-display)', fontSize: 30, fontWeight: 800 }}>{formatMoney(total())}</span>
             </div>
           </div>
-        </div>
+
+          {/* Actions */}
+          <button type="button" className="btn btn-primary btn-lg btn-block" onClick={() => submitSale()} disabled={savingSale}>
+            <Icon name="check" size={20} strokeWidth={2.2} />
+            {savingSale ? 'Saving...' : 'Complete Sale'}
+          </button>
+          <div className="grid-2" style={{ gap: 8 }}>
+            <button type="button" className="btn btn-outline" onClick={() => submitSale({ print: true })} disabled={savingSale} title="Save the sale, then print its receipt with the bill number">
+              <Icon name="printer" /> Complete &amp; Print
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => { if (activeSession?.isHeld) handleResumeSale(activeSessionId); else handleHoldCurrentSale(); }}
+              title={activeSession?.isHeld ? 'Resume this sale' : 'Put this sale on hold and open another'}
+            >
+              <Icon name={activeSession?.isHeld ? 'play' : 'pause'} /> {activeSession?.isHeld ? 'Resume Sale' : 'Hold Sale'}
+            </button>
+          </div>
+          <div className="row between">
+            <button type="button" className="btn btn-ghost btn-sm" onClick={printBill} title="Print the current cart before saving (no bill number yet)">
+              <Icon name="printer" size={16} /> Print Draft Bill
+            </button>
+            <button type="button" className="btn btn-danger-ghost btn-sm" onClick={() => handlePromptCancelSale(activeSessionId)} title="Discard this sale">
+              <Icon name="x" size={16} strokeWidth={2} /> Cancel Sale
+            </button>
+          </div>
+        </section>
       </div>
 
-      {/* Modal: Add Customer Directly from Sales */}
+      {/* Add Customer directly from Sales */}
       {addCustomerModalOpen && (
-        <div
-          className="modal-backdrop no-drag"
-          style={{
-            position: 'fixed',
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
-            background: 'rgba(0,0,0,0.5)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 10000,
-            pointerEvents: 'auto'
-          }}
-          onClick={() => setAddCustomerModalOpen(false)}
+        <Modal
+          title="Add Customer to Sale"
+          icon={<span className="modal-icon tint-blue"><Icon name="userPlus" /></span>}
+          onClose={() => setAddCustomerModalOpen(false)}
+          onSubmit={handleQuickAddCustomer}
+          footer={<>
+            <button type="button" className="btn btn-secondary" onClick={() => setAddCustomerModalOpen(false)} disabled={savingNewCustomer}>Cancel</button>
+            <button type="submit" className="btn btn-primary" disabled={savingNewCustomer}>{savingNewCustomer ? 'Saving...' : 'Save & Select'}</button>
+          </>}
         >
-          <div
-            className="card no-drag"
-            style={{ width: 420, maxWidth: '90%', padding: 24, boxShadow: '0 20px 25px -5px rgba(0,0,0,0.1)', pointerEvents: 'auto' }}
-            onClick={e => e.stopPropagation()}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
-              <h3 style={{ margin: 0 }}>➕ Add Customer to Sale</h3>
-              <button
-                className="btn secondary"
-                style={{ padding: '2px 8px', fontSize: 14 }}
-                onClick={() => setAddCustomerModalOpen(false)}
-              >
-                ✕
-              </button>
-            </div>
-
-            {newCustomerError && (
-              <div style={{ background: '#fee2e2', color: '#b91c1c', padding: 8, borderRadius: 6, fontSize: 13, marginBottom: 12 }}>
-                ⚠️ {newCustomerError}
-              </div>
-            )}
-
-            <form onSubmit={handleQuickAddCustomer}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <div>
-                  <label style={{ fontSize: 12, fontWeight: 600, color: '#374151', display: 'block', marginBottom: 4 }}>
-                    Customer Name *
-                  </label>
-                  <input
-                    ref={quickCustNameInputRef}
-                    className="no-drag"
-                    required
-                    placeholder="e.g. Ali Raza"
-                    value={newCustomerForm.name}
-                    onChange={e => setNewCustomerForm({ ...newCustomerForm, name: e.target.value })}
-                    onFocus={e => e.target.select?.()}
-                    style={{ width: '100%', padding: 8, borderRadius: 6, border: '1px solid #d1d5db' }}
-                  />
-                </div>
-
-                <div>
-                  <label style={{ fontSize: 12, fontWeight: 600, color: '#374151', display: 'block', marginBottom: 4 }}>
-                    Phone Number
-                  </label>
-                  <input
-                    className="no-drag"
-                    placeholder="e.g. 03001234567"
-                    value={newCustomerForm.phone}
-                    onChange={e => setNewCustomerForm({ ...newCustomerForm, phone: e.target.value })}
-                    onFocus={e => e.target.select?.()}
-                    style={{ width: '100%', padding: 8, borderRadius: 6, border: '1px solid #d1d5db' }}
-                  />
-                </div>
-
-                <div>
-                  <label style={{ fontSize: 12, fontWeight: 600, color: '#374151', display: 'block', marginBottom: 4 }}>
-                    Email
-                  </label>
-                  <input
-                    className="no-drag"
-                    type="email"
-                    placeholder="e.g. ali@example.com"
-                    value={newCustomerForm.email}
-                    onChange={e => setNewCustomerForm({ ...newCustomerForm, email: e.target.value })}
-                    onFocus={e => e.target.select?.()}
-                    style={{ width: '100%', padding: 8, borderRadius: 6, border: '1px solid #d1d5db' }}
-                  />
-                </div>
-
-                <div>
-                  <label style={{ fontSize: 12, fontWeight: 600, color: '#374151', display: 'block', marginBottom: 4 }}>
-                    Address
-                  </label>
-                  <input
-                    className="no-drag"
-                    placeholder="e.g. Street 4, Sector G-9"
-                    value={newCustomerForm.address}
-                    onChange={e => setNewCustomerForm({ ...newCustomerForm, address: e.target.value })}
-                    style={{ width: '100%', padding: 8, borderRadius: 6, border: '1px solid #d1d5db' }}
-                  />
-                </div>
-
-                <div>
-                  <label style={{ fontSize: 12, fontWeight: 600, color: '#374151', display: 'block', marginBottom: 4 }}>
-                    Customer Type
-                  </label>
-                  <select
-                    className="no-drag"
-                    value={newCustomerForm.customer_type || 'retail'}
-                    onChange={e => setNewCustomerForm({ ...newCustomerForm, customer_type: e.target.value })}
-                    style={{ width: '100%', padding: 8, borderRadius: 6, border: '1px solid #d1d5db', background: '#fff' }}
-                  >
-                    <option value="retail">🛍️ Retail Customer</option>
-                    <option value="wholesale">📦 Wholesale Customer</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label style={{ fontSize: 12, fontWeight: 600, color: '#374151', display: 'block', marginBottom: 4 }}>
-                    Notes
-                  </label>
-                  <textarea
-                    className="no-drag"
-                    rows={2}
-                    placeholder="e.g. Regular wholesale customer"
-                    value={newCustomerForm.notes}
-                    onChange={e => setNewCustomerForm({ ...newCustomerForm, notes: e.target.value })}
-                    style={{ width: '100%', padding: 8, borderRadius: 6, border: '1px solid #d1d5db', resize: 'vertical' }}
-                  />
-                </div>
-
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
-                  <button
-                    type="button"
-                    className="btn secondary"
-                    onClick={() => setAddCustomerModalOpen(false)}
-                    disabled={savingNewCustomer}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="btn"
-                    disabled={savingNewCustomer}
-                  >
-                    {savingNewCustomer ? 'Saving...' : 'Save & Select'}
-                  </button>
-                </div>
-              </div>
-            </form>
+          {newCustomerError && <div className="alert alert-error"><Icon name="alert" /><div className="grow">{newCustomerError}</div></div>}
+          <label className="field">
+            <span className="field-label">Customer Name *</span>
+            <input ref={quickCustNameInputRef} className="input no-drag" required placeholder="e.g. Ali Raza" value={newCustomerForm.name} onChange={e => setNewCustomerForm({ ...newCustomerForm, name: e.target.value })} onFocus={e => e.target.select?.()} />
+          </label>
+          <div className="grid-2">
+            <label className="field">
+              <span className="field-label">Phone Number</span>
+              <input className="input no-drag" placeholder="e.g. 03001234567" value={newCustomerForm.phone} onChange={e => setNewCustomerForm({ ...newCustomerForm, phone: e.target.value })} onFocus={e => e.target.select?.()} />
+            </label>
+            <label className="field">
+              <span className="field-label">Customer Type</span>
+              <select className="select no-drag" value={newCustomerForm.customer_type || 'retail'} onChange={e => setNewCustomerForm({ ...newCustomerForm, customer_type: e.target.value })}>
+                <option value="retail">Retail Customer</option>
+                <option value="wholesale">Wholesale Customer</option>
+              </select>
+            </label>
           </div>
-        </div>
+          <label className="field">
+            <span className="field-label">Email</span>
+            <input className="input no-drag" type="email" placeholder="e.g. ali@example.com" value={newCustomerForm.email} onChange={e => setNewCustomerForm({ ...newCustomerForm, email: e.target.value })} onFocus={e => e.target.select?.()} />
+          </label>
+          <label className="field">
+            <span className="field-label">Address</span>
+            <input className="input no-drag" placeholder="e.g. Street 4, Sector G-9" value={newCustomerForm.address} onChange={e => setNewCustomerForm({ ...newCustomerForm, address: e.target.value })} />
+          </label>
+          <label className="field">
+            <span className="field-label">Notes</span>
+            <textarea className="textarea no-drag" rows={2} placeholder="e.g. Regular wholesale customer" value={newCustomerForm.notes} onChange={e => setNewCustomerForm({ ...newCustomerForm, notes: e.target.value })} />
+          </label>
+        </Modal>
       )}
-    </>
+    </div>
   );
 }

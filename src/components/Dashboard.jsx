@@ -1,9 +1,34 @@
 // src/components/Dashboard.jsx
 import React, { useEffect, useState } from 'react';
+import Icon from './Icon';
 import { localDateString } from '../utils/date';
 import { APP_NAME, useStoreProfile } from '../config/store';
+import { errorMessage } from '../utils/errors';
+import Toast, { useToast } from './Toast';
+import { useConfirm } from './ConfirmDialog';
+import { formatMoney, formatDateTime } from '../utils/format';
+import { daysSince } from './BackupSection';
+
+const money = formatMoney;
+const compact = n => (n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + 'k' : String(Math.round(n)));
+
+// The last 7 local days (oldest first), as ISO boundaries the backend can compare against
+function lastSevenDays() {
+  const now = new Date();
+  return Array.from({ length: 7 }, (_, i) => {
+    const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (6 - i));
+    const end = new Date(day.getFullYear(), day.getMonth(), day.getDate(), 23, 59, 59, 999);
+    return {
+      label: i === 6 ? 'Today' : day.toLocaleDateString('en-US', { weekday: 'short' }),
+      start: day.toISOString(),
+      end: end.toISOString()
+    };
+  });
+}
 
 export default function Dashboard({ onNavigate }) {
+  const [confirmDialog, confirm] = useConfirm();
+  const [toast, showToast] = useToast();
   const shop = useStoreProfile();
   // Period filter: 'today' | 'week' | 'month' | 'custom'
   const [period, setPeriod] = useState('today');
@@ -29,6 +54,17 @@ export default function Dashboard({ onNavigate }) {
     // When "Clear Dashboard Figures" was last used (null = never)
     dashboardResetAt: null
   });
+
+  // Chart, top products, recent bills and low-stock list
+  const [details, setDetails] = useState({ daily: [], topProducts: [], recentSales: [], lowStockItems: [] });
+
+  // When the shop's data was last backed up (for the reminder below)
+  const [lastBackupAt, setLastBackupAt] = useState(undefined); // undefined = not loaded yet
+  useEffect(() => {
+    window.api?.backup?.getInfo()
+      .then(info => setLastBackupAt(info.lastAnyBackupAt || null))
+      .catch(() => setLastBackupAt(undefined));
+  }, []);
 
   const [loading, setLoading] = useState(true);
   const [loadingClear, setLoadingClear] = useState(false);
@@ -101,6 +137,16 @@ export default function Dashboard({ onNavigate }) {
           periodProfit: s.totalProfit || 0
         }));
       }
+
+      if (window.api?.stats?.getDashboardDetails) {
+        const extra = await window.api.stats.getDashboardDetails({ days: lastSevenDays(), ...range });
+        setDetails({
+          daily: extra.daily || [],
+          topProducts: extra.topProducts || [],
+          recentSales: extra.recentSales || [],
+          lowStockItems: extra.lowStockItems || []
+        });
+      }
     } catch (err) {
       console.error('Failed to load dashboard stats', err);
       setErrorMsg('Failed to load dashboard statistics. Please try refreshing.');
@@ -122,11 +168,12 @@ export default function Dashboard({ onNavigate }) {
   // Restarts the Dashboard's sales figures from zero. Nothing is deleted: bills stay in
   // Sales History and customer records, and stock is not changed.
   async function handleClearSales() {
-    const confirmed = window.confirm(
-      'Clear the Dashboard figures?\n\n' +
-      'Sales, profit and transaction totals will start again from zero.\n' +
-      'Past bills stay in Sales History and customer records, and stock is not changed.'
-    );
+    const confirmed = await confirm({
+      title: 'Clear the Dashboard figures?',
+      message: 'Sales, profit and transaction totals will start again from zero.\nPast bills stay in Sales History and customer records, and stock is not changed.',
+      confirmLabel: 'Clear Figures',
+      tone: 'warning'
+    });
     if (!confirmed) return;
 
     try {
@@ -140,542 +187,270 @@ export default function Dashboard({ onNavigate }) {
       }, 100);
     } catch (err) {
       console.error('Failed to clear dashboard figures', err);
-      alert('Error clearing dashboard figures: ' + (err.message || 'Unknown error'));
+      showToast('Could not clear the Dashboard figures: ' + errorMessage(err, 'Unknown error'), 'error');
     } finally {
       setLoadingClear(false);
     }
   }
 
-  const periodLabel =
-    period === 'today'
-      ? "Today's Performance"
-      : period === 'week'
-      ? "This Week's Performance"
-      : period === 'month'
-      ? "This Month's Performance"
-      : 'Custom Period Performance';
-
-  const periodSalesTitle =
-    period === 'today' ? "Today's Sales" : 'Period Sales';
-  const periodProfitTitle =
-    period === 'today' ? "Today's Profit" : 'Period Profit';
+  const periodNote =
+    period === 'today' ? 'Completed sales recorded today'
+    : period === 'week' ? 'Completed sales recorded this week'
+    : period === 'month' ? 'Completed sales recorded this month'
+    : `From ${customStart} to ${customEnd}`;
 
   // After "Clear Dashboard Figures", sales figures count from that moment instead of all-time
   const clearedAtLabel = stats.dashboardResetAt
-    ? new Date(stats.dashboardResetAt).toLocaleString()
+    ? formatDateTime(stats.dashboardResetAt)
     : null;
 
+  const avgBill = stats.periodTransactions > 0 ? stats.periodSales / stats.periodTransactions : 0;
+  const maxDay = Math.max(0, ...details.daily.map(d => d.total));
+  const weekTotal = details.daily.reduce((sum, d) => sum + d.total, 0);
+  const maxTop = Math.max(1, ...details.topProducts.map(p => p.quantity));
+  const value = v => (loading ? '…' : v);
+  const today = new Date().toLocaleDateString('en-US', { weekday: 'long', day: 'numeric', month: 'long' });
+
   return (
-    <div style={{ padding: 20, maxWidth: 1200, margin: '0 auto' }}>
-      {/* Header & Date / Period Filter Controls */}
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: 12,
-          marginBottom: 20
-        }}
-      >
+    <div className="page">
+      <Toast toast={toast} />
+      <header className="page-header">
         <div>
-          <h2 style={{ margin: 0, color: '#1e3a8a', display: 'flex', alignItems: 'center', gap: 8 }}>
-            📊 Store Dashboard
-          </h2>
-          <div style={{ fontSize: 13, color: '#6b7280', marginTop: 4 }}>
-            Monitor real-time sales, profitability, inventory status, and all-time store metrics.
-          </div>
+          <h1 className="page-title">Dashboard</h1>
+          <p className="page-subtitle">{today} · Here is how your shop is doing</p>
         </div>
-
-        {/* Period Selector Controls */}
-        <div
-          className="card"
-          style={{
-            padding: '8px 12px',
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            flexWrap: 'wrap',
-            background: '#fff'
-          }}
-        >
-          <span style={{ fontSize: 12, fontWeight: 600, color: '#4b5563' }}>Period:</span>
-          <select
-            className="no-drag"
-            value={period}
-            onChange={e => setPeriod(e.target.value)}
-            style={{
-              padding: '6px 10px',
-              borderRadius: 6,
-              border: '1px solid #d1d5db',
-              fontSize: 13,
-              fontWeight: 500,
-              cursor: 'pointer',
-              outline: 'none',
-              background: '#f9fafb'
-            }}
-          >
-            <option value="today">Today</option>
-            <option value="week">This Week</option>
-            <option value="month">This Month</option>
-            <option value="custom">Custom Range</option>
-          </select>
-
-          {period === 'custom' && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <span style={{ fontSize: 12, color: '#6b7280' }}>From:</span>
-              <input
-                type="date"
-                className="no-drag"
-                value={customStart}
-                onChange={e => setCustomStart(e.target.value)}
-                style={{
-                  padding: '4px 8px',
-                  borderRadius: 6,
-                  border: '1px solid #d1d5db',
-                  fontSize: 12
-                }}
-              />
-              <span style={{ fontSize: 12, color: '#6b7280' }}>To:</span>
-              <input
-                type="date"
-                className="no-drag"
-                value={customEnd}
-                onChange={e => setCustomEnd(e.target.value)}
-                style={{
-                  padding: '4px 8px',
-                  borderRadius: 6,
-                  border: '1px solid #d1d5db',
-                  fontSize: 12
-                }}
-              />
-              <button
-                className="btn"
-                style={{ padding: '5px 12px', fontSize: 12 }}
-                onClick={handleApplyCustom}
-              >
-                Apply
-              </button>
-            </div>
-          )}
-
-          <button
-            className="btn secondary"
-            style={{ padding: '5px 10px', fontSize: 12 }}
-            onClick={() => loadDashboard(period, customStart, customEnd)}
-            title="Refresh statistics"
-          >
-            🔄 Refresh
+        <div className="row-wrap">
+          <button type="button" className="btn btn-secondary" onClick={() => loadDashboard(period, customStart, customEnd)} title="Refresh the figures">
+            <Icon name="refresh" /> Refresh
           </button>
+          {onNavigate && (
+            <button type="button" className="btn btn-primary" onClick={() => onNavigate('sales')}>
+              <Icon name="plus" strokeWidth={2} /> New sale
+            </button>
+          )}
         </div>
-      </div>
+      </header>
+
+      {/* Backup reminder: only once the shop has data, and nothing saved for over a week */}
+      {lastBackupAt !== undefined && !loading && (stats.totalProducts > 0 || stats.totalTransactions > 0) &&
+        (lastBackupAt === null || daysSince(lastBackupAt) > 7) && (
+        <div className="alert alert-warning">
+          <Icon name="alert" />
+          <div className="grow">
+            <strong>Back up your data.</strong>{' '}
+            {lastBackupAt === null
+              ? "Your shop's data has never been backed up."
+              : `Your shop's data was last backed up ${daysSince(lastBackupAt)} days ago.`}
+            {' '}If this computer fails, a backup is the only way to get it back.
+          </div>
+          {onNavigate && (
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => onNavigate('settings')}>
+              <Icon name="download" size={16} /> Back Up Now
+            </button>
+          )}
+        </div>
+      )}
 
       {/* First run: ask the shop to enter the details printed on receipts */}
       {shop.loaded && !shop.name && (
-        <div
-          style={{
-            background: '#eff6ff',
-            border: '1px solid #bfdbfe',
-            color: '#1e3a8a',
-            padding: '12px 16px',
-            borderRadius: 8,
-            marginBottom: 16,
-            fontSize: 13,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 12,
-            flexWrap: 'wrap'
-          }}
-        >
-          <div>
-            <strong>Welcome to {APP_NAME}!</strong> Add your shop name and phone number so they appear on your receipts.
-          </div>
+        <div className="alert alert-info">
+          <Icon name="store" />
+          <div className="grow"><strong>Welcome to {APP_NAME}!</strong> Add your shop name and phone number so they appear on your receipts.</div>
           {onNavigate && (
-            <button className="btn" style={{ padding: '6px 14px', fontSize: 12 }} onClick={() => onNavigate('settings')}>
-              ⚙️ Set Up Shop Details
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => onNavigate('settings')}>
+              <Icon name="settings" size={16} /> Set Up Shop Details
             </button>
           )}
         </div>
       )}
 
       {errorMsg && (
-        <div
-          style={{
-            background: '#fee2e2',
-            color: '#b91c1c',
-            padding: '10px 14px',
-            borderRadius: 8,
-            marginBottom: 16,
-            fontSize: 13,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8
-          }}
-        >
-          <span>⚠️</span> {errorMsg}
-        </div>
+        <div className="alert alert-error"><Icon name="alert" /><div className="grow">{errorMsg}</div></div>
       )}
 
-      {/* ============================================================ */}
-      {/* 1. PERIOD OVERVIEW SECTION                                  */}
-      {/* ============================================================ */}
-      <div style={{ marginBottom: 28 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
-          <h3 style={{ margin: 0, fontSize: 16, color: '#1f2937', display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span>📅</span> {periodLabel}
-          </h3>
-          <span style={{ fontSize: 12, color: '#6b7280' }}>
-            {period === 'today' && 'Based on completed sales recorded today'}
-            {period === 'week' && 'Based on completed sales recorded this week'}
-            {period === 'month' && 'Based on completed sales recorded this month'}
-            {period === 'custom' && `From ${customStart} to ${customEnd}`}
-          </span>
-        </div>
-
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 14 }}>
-          {/* Card: Period Sales */}
-          <div
-            className="card"
-            style={{
-              padding: 16,
-              background: '#fff',
-              borderLeft: '4px solid #2563eb'
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div style={{ fontSize: 12, fontWeight: 600, color: '#4b5563', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                {periodSalesTitle}
-              </div>
-              <span style={{ fontSize: 18 }}>💰</span>
-            </div>
-            <div style={{ fontSize: 24, fontWeight: 700, color: '#1e3a8a', marginTop: 8 }}>
-              {loading ? '...' : `Rs ${Number(stats.periodSales || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
-            </div>
-            <div style={{ fontSize: 11, color: '#6b7280', marginTop: 4 }}>
-              {stats.periodTransactions} completed {stats.periodTransactions === 1 ? 'sale' : 'sales'}
-            </div>
+      {/* Period selector */}
+      <div className="row-wrap between">
+        <div className="row-wrap">
+          <div className="segmented" role="group" aria-label="Period">
+            {[['today', 'Today'], ['week', 'This week'], ['month', 'This month'], ['custom', 'Custom']].map(([id, label]) => (
+              <button key={id} type="button" className={period === id ? 'active' : ''} aria-pressed={period === id} onClick={() => setPeriod(id)}>{label}</button>
+            ))}
           </div>
-
-          {/* Card: Period Profit */}
-          <div
-            className="card"
-            style={{
-              padding: 16,
-              background: '#fff',
-              borderLeft: `4px solid ${Number(stats.periodProfit || 0) >= 0 ? '#16a34a' : '#dc2626'}`
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div style={{ fontSize: 12, fontWeight: 600, color: '#4b5563', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                {periodProfitTitle}
-              </div>
-              <span style={{ fontSize: 18 }}>📈</span>
-            </div>
-            <div
-              style={{
-                fontSize: 24,
-                fontWeight: 700,
-                color: Number(stats.periodProfit || 0) >= 0 ? '#15803d' : '#b91c1c',
-                marginTop: 8
-              }}
-            >
-              {loading ? '...' : `Rs ${Number(stats.periodProfit || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
-            </div>
-            <div style={{ fontSize: 11, color: '#6b7280', marginTop: 4 }}>
-              Gross profit from period sales
-            </div>
-          </div>
-
-          {/* Card: Products Sold */}
-          <div
-            className="card"
-            style={{
-              padding: 16,
-              background: '#fff',
-              borderLeft: '4px solid #0891b2'
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div style={{ fontSize: 12, fontWeight: 600, color: '#4b5563', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                Products Sold
-              </div>
-              <span style={{ fontSize: 18 }}>📦</span>
-            </div>
-            <div style={{ fontSize: 24, fontWeight: 700, color: '#0e7490', marginTop: 8 }}>
-              {loading ? '...' : stats.periodProductsSold}
-            </div>
-            <div style={{ fontSize: 11, color: '#6b7280', marginTop: 4 }}>
-              Total units sold in period
-            </div>
-          </div>
-
-          {/* Card: Low Stock (Current inventory status) */}
-          <div
-            className="card"
-            style={{
-              padding: 16,
-              background: '#fff',
-              borderLeft: `4px solid ${stats.lowStock > 0 ? '#f59e0b' : '#10b981'}`,
-              cursor: onNavigate ? 'pointer' : 'default',
-              transition: 'transform 0.15s ease'
-            }}
-            onClick={() => onNavigate && onNavigate('products')}
-            title={onNavigate ? 'Click to view Products' : 'Current low stock products'}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div style={{ fontSize: 12, fontWeight: 600, color: '#4b5563', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                Low Stock
-              </div>
-              <span style={{ fontSize: 18 }}>⚠️</span>
-            </div>
-            <div
-              style={{
-                fontSize: 24,
-                fontWeight: 700,
-                color: stats.lowStock > 0 ? '#d97706' : '#15803d',
-                marginTop: 8
-              }}
-            >
-              {loading ? '...' : `${stats.lowStock} ${stats.lowStock === 1 ? 'Product' : 'Products'}`}
-            </div>
-            <div style={{ fontSize: 11, color: '#6b7280', marginTop: 4 }}>
-              {onNavigate ? 'Click to manage in Inventory →' : 'Products at or below reorder level'}
-            </div>
-          </div>
-
-          {/* Card: Period Expenses (Placeholder for future Expenses module) */}
-          <div
-            className="card"
-            style={{
-              padding: 16,
-              background: '#f8fafc',
-              borderLeft: '4px solid #94a3b8'
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div style={{ fontSize: 12, fontWeight: 600, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                Period Expenses
-              </div>
-              <span style={{ fontSize: 18 }}>🧾</span>
-            </div>
-            <div style={{ fontSize: 18, fontWeight: 700, color: '#64748b', marginTop: 12 }}>
-              Not Available
-            </div>
-            <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 6 }}>
-              Expenses module not configured
-            </div>
-          </div>
-
-          {/* Card: Net Profit (Placeholder for future Expenses module) */}
-          <div
-            className="card"
-            style={{
-              padding: 16,
-              background: '#f8fafc',
-              borderLeft: '4px solid #94a3b8'
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div style={{ fontSize: 12, fontWeight: 600, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                Net Profit
-              </div>
-              <span style={{ fontSize: 18 }}>⚖️</span>
-            </div>
-            <div style={{ fontSize: 18, fontWeight: 700, color: '#64748b', marginTop: 12 }}>
-              Requires Expenses
-            </div>
-            <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 6 }}>
-              Gross Profit − Expenses
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* ============================================================ */}
-      {/* 2. ALL-TIME OVERVIEW SECTION                                 */}
-      {/* ============================================================ */}
-      <div style={{ marginBottom: 28 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
-          <h3 style={{ margin: 0, fontSize: 16, color: '#1f2937', display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span>🏛️</span> {clearedAtLabel ? 'Store Overview Since Last Cleared' : 'All-Time Store Overview'}
-          </h3>
-          <span style={{ fontSize: 12, color: '#6b7280' }}>
-            {clearedAtLabel
-              ? `Sales figures since ${clearedAtLabel} (unaffected by date filter)`
-              : 'Cumulative lifetime metrics (unaffected by date filter)'}
-          </span>
-        </div>
-
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 14 }}>
-          {/* All-Time Sales */}
-          <div className="card" style={{ padding: 16, background: '#fff', borderTop: '3px solid #1e40af' }}>
-            <div style={{ fontSize: 12, fontWeight: 600, color: '#4b5563', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-              Total Sales
-            </div>
-            <div style={{ fontSize: 22, fontWeight: 700, color: '#1e3a8a', marginTop: 8 }}>
-              {loading ? '...' : `Rs ${Number(stats.totalSales || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
-            </div>
-            <div style={{ fontSize: 11, color: '#6b7280', marginTop: 4 }}>
-              {clearedAtLabel ? 'Completed store revenue since last cleared' : 'All-time completed store revenue'}
-            </div>
-          </div>
-
-          {/* All-Time Profit */}
-          <div className="card" style={{ padding: 16, background: '#fff', borderTop: '3px solid #15803d' }}>
-            <div style={{ fontSize: 12, fontWeight: 600, color: '#4b5563', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-              Total Profit
-            </div>
-            <div
-              style={{
-                fontSize: 22,
-                fontWeight: 700,
-                color: Number(stats.totalProfit || 0) >= 0 ? '#15803d' : '#b91c1c',
-                marginTop: 8
-              }}
-            >
-              {loading ? '...' : `Rs ${Number(stats.totalProfit || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
-            </div>
-            <div style={{ fontSize: 11, color: '#6b7280', marginTop: 4 }}>
-              {clearedAtLabel ? 'Gross store profit since last cleared' : 'All-time gross store profit'}
-            </div>
-          </div>
-
-          {/* All-Time Transactions */}
-          <div className="card" style={{ padding: 16, background: '#fff', borderTop: '3px solid #6366f1' }}>
-            <div style={{ fontSize: 12, fontWeight: 600, color: '#4b5563', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-              Total Transactions
-            </div>
-            <div style={{ fontSize: 22, fontWeight: 700, color: '#4338ca', marginTop: 8 }}>
-              {loading ? '...' : stats.totalTransactions}
-            </div>
-            <div style={{ fontSize: 11, color: '#6b7280', marginTop: 4 }}>
-              {clearedAtLabel ? 'Completed sales receipts since last cleared' : 'Total completed sales receipts'}
-            </div>
-          </div>
-
-          {/* Total Products */}
-          <div
-            className="card"
-            style={{
-              padding: 16,
-              background: '#fff',
-              borderTop: '3px solid #0284c7',
-              cursor: onNavigate ? 'pointer' : 'default'
-            }}
-            onClick={() => onNavigate && onNavigate('products')}
-            title={onNavigate ? 'Click to view Products' : 'Total products'}
-          >
-            <div style={{ fontSize: 12, fontWeight: 600, color: '#4b5563', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-              Total Products
-            </div>
-            <div style={{ fontSize: 22, fontWeight: 700, color: '#0369a1', marginTop: 8 }}>
-              {loading ? '...' : stats.totalProducts}
-            </div>
-            <div style={{ fontSize: 11, color: '#6b7280', marginTop: 4 }}>
-              Active items in catalog
-            </div>
-          </div>
-
-          {/* Total Customers */}
-          <div
-            className="card"
-            style={{
-              padding: 16,
-              background: '#fff',
-              borderTop: '3px solid #7c3aed',
-              cursor: onNavigate ? 'pointer' : 'default'
-            }}
-            onClick={() => onNavigate && onNavigate('customers')}
-            title={onNavigate ? 'Click to view Customers' : 'Total registered customers'}
-          >
-            <div style={{ fontSize: 12, fontWeight: 600, color: '#4b5563', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-              Registered Customers
-            </div>
-            <div style={{ fontSize: 22, fontWeight: 700, color: '#6d28d9', marginTop: 8 }}>
-              {loading ? '...' : stats.totalCustomers}
-            </div>
-            <div style={{ fontSize: 11, color: '#6b7280', marginTop: 4 }}>
-              Active customer profiles
-            </div>
-          </div>
-
-          {/* Total Suppliers */}
-          <div
-            className="card"
-            style={{
-              padding: 16,
-              background: '#fff',
-              borderTop: '3px solid #059669',
-              cursor: onNavigate ? 'pointer' : 'default'
-            }}
-            onClick={() => onNavigate && onNavigate('suppliers')}
-            title={onNavigate ? 'Click to view Suppliers' : 'Total suppliers'}
-          >
-            <div style={{ fontSize: 12, fontWeight: 600, color: '#4b5563', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-              Active Suppliers
-            </div>
-            <div style={{ fontSize: 22, fontWeight: 700, color: '#047857', marginTop: 8 }}>
-              {loading ? '...' : stats.totalSuppliers}
-            </div>
-            <div style={{ fontSize: 11, color: '#6b7280', marginTop: 4 }}>
-              Registered vendors & suppliers
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* ============================================================ */}
-      {/* 3. STORE ADMINISTRATION                                      */}
-      {/* ============================================================ */}
-      <div
-        className="card"
-        style={{
-          padding: 16,
-          background: '#fff',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: 12
-        }}
-      >
-        <div>
-          <div style={{ fontWeight: 600, fontSize: 14, color: '#111827' }}>
-            Store Data Administration
-          </div>
-          <div style={{ fontSize: 12, color: '#6b7280', marginTop: 2 }}>
-            Start the Dashboard's sales, profit and transaction figures again from zero.
-            Bills in Sales History, customer records and stock are kept as they are.
-          </div>
-          {clearedAtLabel && (
-            <div style={{ fontSize: 12, color: '#92400e', marginTop: 4 }}>
-              Last cleared: {clearedAtLabel}
+          {period === 'custom' && (
+            <div className="row-wrap">
+              <label className="row small muted">From
+                <input type="date" className="input no-drag" style={{ width: 160, minHeight: 40 }} value={customStart} onChange={e => setCustomStart(e.target.value)} />
+              </label>
+              <label className="row small muted">To
+                <input type="date" className="input no-drag" style={{ width: 160, minHeight: 40 }} value={customEnd} onChange={e => setCustomEnd(e.target.value)} />
+              </label>
+              <button type="button" className="btn btn-primary btn-sm" onClick={handleApplyCustom}>Apply</button>
             </div>
           )}
         </div>
-
-        <button
-          className="btn"
-          onClick={handleClearSales}
-          disabled={loadingClear}
-          style={{
-            background: '#d97706',
-            color: '#fff',
-            border: 'none',
-            padding: '8px 14px',
-            borderRadius: 6,
-            fontSize: 13,
-            cursor: loadingClear ? 'not-allowed' : 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6
-          }}
-        >
-          <span>🧹</span>
-          {loadingClear ? 'Clearing...' : 'Clear Dashboard Figures'}
-        </button>
+        <span className="small muted">{periodNote}</span>
       </div>
+
+      {/* Key figures for the period */}
+      <section className="stats-grid" aria-label="Key figures">
+        <div className="card stat-card">
+          <div className="stat-top"><span className="stat-label">{period === 'today' ? "Today's sales" : 'Sales'}</span><span className="stat-icon tint-blue"><Icon name="wallet" /></span></div>
+          <div className="stat-value">{value(money(stats.periodSales))}</div>
+          <div className="stat-foot">{stats.periodTransactions} completed {stats.periodTransactions === 1 ? 'sale' : 'sales'}</div>
+        </div>
+        <div className="card stat-card">
+          <div className="stat-top"><span className="stat-label">{period === 'today' ? "Today's profit" : 'Gross profit'}</span><span className="stat-icon tint-green"><Icon name="trendUp" /></span></div>
+          <div className={`stat-value ${stats.periodProfit < 0 ? 'text-danger' : ''}`}>{value(money(stats.periodProfit))}</div>
+          <div className="stat-foot">Gross profit from these sales</div>
+        </div>
+        <div className="card stat-card">
+          <div className="stat-top"><span className="stat-label">Bills</span><span className="stat-icon tint-purple"><Icon name="receipt" /></span></div>
+          <div className="stat-value">{value(stats.periodTransactions)}</div>
+          <div className="stat-foot">Average bill {money(avgBill)}</div>
+        </div>
+        <div className="card stat-card">
+          <div className="stat-top"><span className="stat-label">Items sold</span><span className="stat-icon tint-amber"><Icon name="box" /></span></div>
+          <div className="stat-value">{value(stats.periodProductsSold)}</div>
+          <div className="stat-foot">Total units sold</div>
+        </div>
+      </section>
+
+      <div className="split">
+        {/* Last 7 days */}
+        <section className="card wide" aria-label="Sales in the last 7 days">
+          <div className="card-header">
+            <h2 className="card-title">Sales — last 7 days</h2>
+            <span className="small muted">Total <strong className="num" style={{ color: 'var(--text)' }}>{money(weekTotal)}</strong></span>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: 14, alignItems: 'end', height: 190, borderBottom: '1px solid var(--border)', padding: '0 4px' }}>
+            {details.daily.map((d, i) => {
+              const isToday = i === details.daily.length - 1;
+              const h = maxDay > 0 ? Math.max(4, Math.round((d.total / maxDay) * 150)) : 4;
+              return (
+                <div key={d.label + i} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }} title={`${d.label}: ${money(d.total)}`}>
+                  <span className="small" style={{ fontSize: 11, color: isToday ? 'var(--primary-hover)' : 'var(--faint)', fontWeight: isToday ? 700 : 500 }}>{d.total > 0 ? compact(d.total) : ''}</span>
+                  <div style={{ width: '100%', height: h, borderRadius: '8px 8px 0 0', background: isToday ? 'var(--primary)' : '#c9d8fd' }} />
+                </div>
+              );
+            })}
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0, 1fr))', gap: 14, padding: '8px 4px 0', textAlign: 'center' }}>
+            {details.daily.map((d, i) => (
+              <span key={d.label + i} className="small" style={{ color: i === details.daily.length - 1 ? 'var(--primary-hover)' : 'var(--faint)', fontWeight: i === details.daily.length - 1 ? 700 : 500 }}>{d.label}</span>
+            ))}
+          </div>
+          {!loading && weekTotal === 0 && <p className="small faint text-center" style={{ marginTop: 10 }}>No sales in the last 7 days yet.</p>}
+        </section>
+
+        {/* Low stock */}
+        <section className="card narrow" aria-label="Low stock">
+          <div className="card-header">
+            <h2 className="card-title">Low stock {stats.lowStock > 0 && <span className="badge badge-warning">{stats.lowStock} {stats.lowStock === 1 ? 'item' : 'items'}</span>}</h2>
+            {onNavigate && <button type="button" className="btn btn-ghost btn-sm" onClick={() => onNavigate('products', { stockFilter: 'low' })}>View all</button>}
+          </div>
+          {details.lowStockItems.length === 0 ? (
+            <div className="empty-state"><Icon name="check" size={22} className="text-success" /><div style={{ marginTop: 6 }}>Everything is well stocked.</div></div>
+          ) : (
+            <div>
+              {details.lowStockItems.map(p => (
+                <button
+                  type="button"
+                  className="list-row clickable"
+                  key={p.id}
+                  onClick={() => onNavigate && onNavigate('products', { stockFilter: 'low' })}
+                  title="Open Products, filtered to low stock"
+                  style={{ width: '100%', border: 0, background: 'transparent', font: 'inherit', color: 'inherit', textAlign: 'left', cursor: 'pointer' }}
+                >
+                  <div>
+                    <div className="strong" style={{ fontWeight: 600 }}>{p.name}</div>
+                    <div className="small faint">Reorder at {p.reorder_level}</div>
+                  </div>
+                  {p.stock_qty <= 0
+                    ? <span className="badge badge-danger">{p.stock_qty < 0 ? `${p.stock_qty} (oversold)` : 'Out of stock'}</span>
+                    : <span className="badge badge-warning">{p.stock_qty} left</span>}
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+
+      <div className="split">
+        {/* Recent bills */}
+        <section className="card wide" aria-label="Recent bills">
+          <div className="card-header">
+            <h2 className="card-title">Recent bills</h2>
+            {onNavigate && <button type="button" className="btn btn-ghost btn-sm" onClick={() => onNavigate('sales-history')}>Sales history</button>}
+          </div>
+          <div className="table-wrap">
+            <table className="table compact">
+              <thead><tr><th>Bill</th><th>Time</th><th>Customer</th><th className="text-right">Items</th><th className="text-right">Total</th></tr></thead>
+              <tbody>
+                {details.recentSales.length === 0 && (
+                  <tr><td colSpan={5} className="empty">No bills yet. Completed sales will appear here.</td></tr>
+                )}
+                {details.recentSales.map(s => (
+                  <tr key={s.id}>
+                    <td className="strong text-primary">#{s.id}</td>
+                    <td className="muted">{formatDateTime(s.date)}</td>
+                    <td>
+                      {s.customer_name || 'Walk-in Customer'}
+                      {s.pricing_tier === 'wholesale' && <span className="badge badge-purple" style={{ marginLeft: 6 }}>Wholesale</span>}
+                    </td>
+                    <td className="text-right num">{s.total_quantity}</td>
+                    <td className="text-right num strong">{money(s.total_amount)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        {/* Top products */}
+        <section className="card narrow" aria-label="Top products">
+          <div className="card-header"><h2 className="card-title">Top products</h2><span className="small muted">This period</span></div>
+          {details.topProducts.length === 0 ? (
+            <div className="empty-state">No products sold in this period.</div>
+          ) : (
+            <div className="stack">
+              {details.topProducts.map(p => (
+                <div key={p.name}>
+                  <div className="row between" style={{ fontSize: 14 }}><span style={{ fontWeight: 600 }}>{p.name}</span><span className="muted num">{p.quantity} sold</span></div>
+                  <div className="progress" style={{ marginTop: 6 }}><div style={{ width: `${Math.round((p.quantity / maxTop) * 100)}%` }} /></div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Overall figures and store counts */}
+      <section className="card" aria-label={clearedAtLabel ? 'Store overview since last cleared' : 'All-time store overview'}>
+        <div className="card-header">
+          <h2 className="card-title">{clearedAtLabel ? 'Store Overview Since Last Cleared' : 'All-Time Store Overview'}</h2>
+          <span className="small muted">{clearedAtLabel ? `Sales figures since ${clearedAtLabel}` : 'Lifetime figures, not affected by the period'}</span>
+        </div>
+        <div className="stats-grid">
+          <div className="stat-card"><span className="stat-label">Total Sales</span><span className="stat-value sm">{value(money(stats.totalSales))}</span></div>
+          <div className="stat-card"><span className="stat-label">Total Profit</span><span className={`stat-value sm ${stats.totalProfit < 0 ? 'text-danger' : 'text-success'}`}>{value(money(stats.totalProfit))}</span></div>
+          <div className="stat-card"><span className="stat-label">Total Transactions</span><span className="stat-value sm">{value(stats.totalTransactions)}</span></div>
+        </div>
+        <div className="row-wrap between" style={{ marginTop: 18, paddingTop: 16, borderTop: '1px solid var(--line)' }}>
+          <div className="row-wrap" style={{ gap: 8 }}>
+            <button type="button" className="chip" onClick={() => onNavigate && onNavigate('products')}><Icon name="box" size={16} /> {stats.totalProducts} products</button>
+            <button type="button" className="chip" onClick={() => onNavigate && onNavigate('customers')}><Icon name="users" size={16} /> {stats.totalCustomers} customers</button>
+            <button type="button" className="chip" onClick={() => onNavigate && onNavigate('suppliers')}><Icon name="truck" size={16} /> {stats.totalSuppliers} suppliers</button>
+          </div>
+          <div className="row-wrap">
+            {clearedAtLabel && <span className="small text-warning">Last cleared: {clearedAtLabel}</span>}
+            <button type="button" className="btn btn-secondary btn-sm" onClick={handleClearSales} disabled={loadingClear} title="Start the Dashboard's sales figures again from zero. Bills, customers and stock are kept.">
+              <Icon name="broom" size={16} /> {loadingClear ? 'Clearing...' : 'Clear Dashboard Figures'}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {confirmDialog}
     </div>
   );
 }

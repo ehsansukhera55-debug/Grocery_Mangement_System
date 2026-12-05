@@ -14,18 +14,25 @@ print those details, not Cartly's.
 
 ## Setup
 
-Requires Node.js 20 or newer (tested with Node 24) on Windows.
+Requires Node.js 22.12 or newer (tested with Node 24) on Windows. No C++ build tools are needed.
 
 ```bash
 npm install
 ```
 
-`npm install` also rebuilds the SQLite module for Electron (the `postinstall` script). If you ever
-see an error mentioning `NODE_MODULE_VERSION`, run that step by hand:
+`npm install` also downloads Electron's program (`scripts/install-electron.js`, run as `postinstall`).
+It unpacks the download with Windows' own `tar.exe`, because Windows Smart App Control blocks the
+unsigned helper Electron normally uses for that. The SQLite module (better-sqlite3 13) ships prebuilt
+Node-API binaries that work with any Electron version, so nothing has to be compiled.
 
-```bash
-npx electron-builder install-app-deps
-```
+### Upgrading Electron
+
+Cartly uses Electron **43.x**, which Electron still supports with security fixes (it patches the
+latest three major versions). Electron's Windows program is not digitally signed, so on a PC with
+Smart App Control turned on, Windows only lets it run once Microsoft has seen that exact build
+widely. In December 2026, 44.x and 45.x were still blocked on such PCs while 43.9.1 ran. Before
+moving to a newer Electron, check that `npm run dev` starts on a PC with Smart App Control on, and
+stay within Electron's supported versions.
 
 ## Commands
 
@@ -47,7 +54,18 @@ same logo for the window, the loading screen and the sidebar.
 | Installed app (and `npm start`) | `%APPDATA%\Cartly\cartly.db` |
 | `npm run dev` | `%APPDATA%\Cartly-dev\cartly.db` (separate, so testing never touches real sales) |
 
-To back up the shop's data, close the app and copy `cartly.db` somewhere safe.
+### Backup & restore (Settings › Backup & Restore)
+
+- **Back Up Now** saves a complete copy (`Cartly-backup-<date>_<time>.db`) wherever the shop chooses,
+  e.g. a USB stick or a Google Drive / OneDrive folder. Safe to do while Cartly is in use.
+- **Automatic daily backup** (on by default) saves one copy a day and keeps the last 7, in
+  `Documents\Cartly Backups` for the installed app, or any folder the shop picks. Dev runs keep them
+  in the dev data folder instead. The Dashboard reminds the shop if nothing was backed up for a week.
+- **Restore From Backup** shows what a backup file contains, then replaces the current data with it
+  and carries on from there. A safety copy of the replaced data is saved first, in
+  `%APPDATA%\Cartly\safety-copies`, so a restore can be undone by restoring that copy.
+
+The backup code is in `public/backup.js` (tested in `tests/db.test.js`).
 
 This app was first released as "Nirala Store". On a computer that has that version's data
 (`%APPDATA%\nirala-store\grocery.db`), Cartly copies it into its own folder the first time it starts;
@@ -67,9 +85,11 @@ public/
   icon.png           Logo for the window, loading screen and sidebar
 src/
   App.jsx            Switches between screens
-  components/        One file per screen (incl. Settings), plus Sidebar and Toast
+  index.css          The design system: colours, type, buttons, fields, tables, pop-ups
+  components/        One file per screen (incl. Settings), plus the shared Sidebar,
+                     Modal (the one pop-up style), Icon (line icons) and Toast
   config/store.js    App name, and the shop's saved details used by receipts and the sidebar
-  utils/             Receipt printing and date helpers
+  utils/             Receipt printing, date, error-message and product display helpers
 tests/
   db.test.js         Backend tests
 ```

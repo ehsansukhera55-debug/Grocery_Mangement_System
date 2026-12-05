@@ -10,7 +10,7 @@
     "build": "npm run build:renderer && electron-builder",
     "start": "cross-env NODE_ENV=production electron ./public/electron-main.js",
     "test": "cross-env ELECTRON_RUN_AS_NODE=1 electron tests/db.test.js",
-    "postinstall": "electron-builder install-app-deps"
+    "postinstall": "node scripts/install-electron.js"
   },
   "build": {
     "appId": "com.cartly.pos",
@@ -21,7 +21,10 @@
     },
     "files": [
       "dist/**/*",
-      "public/**/*"
+      "public/**/*",
+      "!node_modules/better-sqlite3/deps/**",
+      "!node_modules/better-sqlite3/src/**",
+      "!node_modules/better-sqlite3/prebuilds/{darwin,linux,linuxmusl}-*.node"
     ],
     "win": {
       "target": "nsis"
@@ -32,18 +35,21 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "Cartly"
-    }
+    },
+    "npmRebuild": false
   },
   "dependencies": {
-    "better-sqlite3": "^12.4.1",
+    "better-sqlite3": "^13.2.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },
   "devDependencies": {
+    "@fontsource-variable/inter": "^5.3.0",
+    "@fontsource/plus-jakarta-sans": "^5.3.0",
     "@vitejs/plugin-react": "^5.0.4",
     "concurrently": "^9.2.1",
     "cross-env": "^7.0.3",
-    "electron": "^38.3.0",
+    "electron": "^43.9.1",
     "electron-builder": "^26.0.12",
     "vite": "^7.1.10",
     "wait-on": "^9.0.1"

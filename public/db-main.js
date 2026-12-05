@@ -248,7 +248,8 @@ function addProductTx(p) {
   if (stockQty !== 0) {
     insertStockHistoryStmt.run(info.lastInsertRowid, stockQty, 'Opening stock');
   }
-  return { id: info.lastInsertRowid, ...p };
+  // id last: the screen sends `id: undefined` for a new product, which must not overwrite the real one
+  return { ...p, id: Number(info.lastInsertRowid) };
 }
 
 function updateProduct(p) {
@@ -430,6 +431,17 @@ function deleteCustomer(id) {
 }
 
 function toggleCustomerActive(id, isActive) {
+  if (isActive) {
+    // Same rule as add/edit: no two active customers may share a phone number
+    const c = db.prepare(`SELECT phone FROM customers WHERE id = ?`).get(id);
+    const phone = (c?.phone || '').trim();
+    if (phone) {
+      const other = db.prepare(`SELECT name FROM customers WHERE phone = ? AND id != ? AND is_active = 1`).get(phone, id);
+      if (other) {
+        throw new Error(`Can't activate: active customer "${other.name}" already uses phone "${phone}". Change one of the phone numbers first.`);
+      }
+    }
+  }
   db.prepare(`UPDATE customers SET is_active = ? WHERE id = ?`).run(isActive ? 1 : 0, id);
   return { id, is_active: isActive ? 1 : 0 };
 }
@@ -541,6 +553,15 @@ function updateSupplier(s) {
 }
 
 function toggleSupplierActive(id, isActive) {
+  if (isActive) {
+    // Same rule as add/edit: no two active suppliers may share a company name
+    const s = db.prepare(`SELECT name FROM suppliers WHERE id = ?`).get(id);
+    const name = (s?.name || '').trim();
+    const other = name && db.prepare(`SELECT name FROM suppliers WHERE LOWER(TRIM(name)) = LOWER(?) AND id != ? AND is_active = 1`).get(name, id);
+    if (other) {
+      throw new Error(`Can't activate: an active supplier named "${other.name}" already exists. Rename one of them first.`);
+    }
+  }
   db.prepare(`UPDATE suppliers SET is_active = ? WHERE id = ?`).run(isActive ? 1 : 0, id);
   return { id, is_active: isActive ? 1 : 0 };
 }
@@ -845,6 +866,78 @@ function getDashboardStats(startDate, endDate) {
   };
 }
 
+// Extra Dashboard panels (read-only). Sales-based panels respect the Dashboard reset point
+// like the figures above; low stock is current inventory and is never reset.
+//   days: [{ label, start, end }] — the screen sends its own local-day boundaries (ISO strings)
+//   startDate / endDate: the selected period, for top products
+function getDashboardDetails({ days = [], startDate = null, endDate = null } = {}) {
+  const resetAt = getSetting(DASHBOARD_RESET_KEY);
+
+  const daily = days.map(d => ({
+    label: d.label,
+    total: salesSummary(laterOf(d.start, resetAt), d.end).sales
+  }));
+
+  const periodConds = [];
+  const periodParams = [];
+  const from = laterOf(startDate, resetAt);
+  if (from) { periodConds.push('s.date >= ?'); periodParams.push(from); }
+  if (endDate) { periodConds.push('s.date <= ?'); periodParams.push(endDate); }
+  const periodWhere = periodConds.length ? `WHERE ${periodConds.join(' AND ')}` : '';
+
+  const topProducts = db.prepare(`
+    SELECT IFNULL(p.name, 'Item #' || si.product_id) AS name,
+           SUM(si.quantity) AS quantity,
+           SUM(si.quantity * si.unit_price) AS revenue
+    FROM sales_items si
+    JOIN sales s ON s.id = si.sale_id
+    LEFT JOIN products p ON p.id = si.product_id
+    ${periodWhere}
+    GROUP BY si.product_id
+    ORDER BY quantity DESC, revenue DESC
+    LIMIT 5
+  `).all(...periodParams);
+
+  const recentSales = db.prepare(`
+    SELECT s.id, s.date, s.customer_name, s.pricing_tier, s.total_amount,
+           IFNULL(SUM(si.quantity), 0) AS total_quantity
+    FROM sales s
+    LEFT JOIN sales_items si ON si.sale_id = s.id
+    ${resetAt ? 'WHERE s.date >= ?' : ''}
+    GROUP BY s.id
+    ORDER BY s.id DESC
+    LIMIT 5
+  `).all(...(resetAt ? [resetAt] : []));
+
+  const lowStockItems = db.prepare(`
+    SELECT id, name, stock_qty, reorder_level
+    FROM products
+    WHERE is_active = 1 AND stock_qty <= reorder_level
+    ORDER BY stock_qty ASC, name COLLATE NOCASE
+    LIMIT 6
+  `).all();
+
+  return { daily, topProducts, recentSales, lowStockItems };
+}
+
+/* --------------------------- Backup support --------------------------- */
+// Writes a complete, consistent copy of the database to filePath. SQLite's online backup
+// makes this safe while Cartly is running and other screens are reading or writing.
+async function backupTo(filePath) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  await db.backup(filePath);
+  return filePath;
+}
+
+function getDbPath() {
+  return dbPath;
+}
+
+// Used only by restore: the file is replaced while closed, then the module is loaded again
+function close() {
+  if (db.open) db.close();
+}
+
 /* --------------------------- Purchases functions --------------------------- */
 function addPurchase(purchase) {
   // Validate basic payload
@@ -886,19 +979,24 @@ function addPurchase(purchase) {
   `);
 
   const trx = db.transaction((data) => {
-    // 1. Calculate total and validate items
+    // 1. Calculate total and validate items (quantities are whole units, like stock)
     let totalAmount = 0;
     for (const item of data.items) {
-      const qty = parseInt(item.quantity);
-      const cost = parseFloat(item.unit_cost);
-      if (isNaN(qty) || qty <= 0) {
-        throw new Error(`Invalid quantity ${item.quantity} for product ID ${item.product_id}. Must be > 0.`);
+      const product = db.prepare('SELECT name FROM products WHERE id = ? AND is_active = 1').get(item.product_id);
+      if (!product) {
+        throw new Error(`A product in this purchase (ID ${item.product_id}) no longer exists. Remove it and try again.`);
       }
-      if (isNaN(cost) || cost < 0) {
-        throw new Error(`Invalid unit cost ${item.unit_cost} for product ID ${item.product_id}. Must be >= 0.`);
+      const qty = Number(item.quantity);
+      const cost = Number(item.unit_cost);
+      if (!Number.isInteger(qty) || qty <= 0) {
+        throw new Error(`Quantity for "${product.name}" must be a whole number greater than 0.`);
+      }
+      if (!Number.isFinite(cost) || cost < 0) {
+        throw new Error(`Unit cost for "${product.name}" must be 0 or more.`);
       }
       totalAmount += qty * cost;
     }
+    totalAmount = Math.round(totalAmount * 100) / 100;
 
     // 2. Insert main purchase header
     const pDate = data.purchase_date ? new Date(data.purchase_date).toISOString() : new Date().toISOString();
@@ -914,8 +1012,8 @@ function addPurchase(purchase) {
 
     // 3. Insert purchase items and update product inventory
     for (const item of data.items) {
-      const qty = parseInt(item.quantity);
-      const cost = parseFloat(item.unit_cost);
+      const qty = Number(item.quantity);
+      const cost = Number(item.unit_cost);
       const lineTotal = qty * cost;
 
       // Fetch product name/sku snapshot if not passed
@@ -1014,7 +1112,13 @@ module.exports = {
   getStats,
   getDashboardStats,
   resetDashboard,
+  getDashboardDetails,
   getStoreProfile,
   updateStoreProfile,
+  getSetting,
+  setSetting,
+  backupTo,
+  getDbPath,
+  close,
   _db: db
 };

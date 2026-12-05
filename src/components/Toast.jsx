@@ -5,9 +5,9 @@
 //   ...
 //   <Toast toast={toast} />
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import Icon from './Icon';
 
-const COLORS = { success: '#22c55e', warning: '#f59e0b', error: '#ef4444', info: '#2563eb' };
-const ICONS = { success: '✅ ', warning: '⚠️ ', error: '❌ ', info: 'ℹ️ ' };
+const ICONS = { success: 'check', warning: 'alert', error: 'alert', info: 'info' };
 
 export function useToast() {
   const [toast, setToast] = useState({ show: false, message: '', type: 'success' });
@@ -27,24 +27,11 @@ export function useToast() {
 
 export default function Toast({ toast }) {
   if (!toast?.show) return null;
+  const type = ICONS[toast.type] ? toast.type : 'info';
   return (
-    <div
-      style={{
-        position: 'fixed',
-        top: '20px',
-        right: '20px',
-        background: COLORS[toast.type] || COLORS.info,
-        color: '#fff',
-        padding: '12px 20px',
-        borderRadius: '8px',
-        fontWeight: '600',
-        zIndex: 10005, // above every modal
-        boxShadow: '0 4px 12px rgba(0,0,0,0.2)',
-        minWidth: '220px',
-      }}
-    >
-      {ICONS[toast.type] || ''}
-      {toast.message}
+    <div className={`toast toast-${type}`} role="status">
+      <Icon name={ICONS[type]} strokeWidth={2.2} />
+      <span>{toast.message}</span>
     </div>
   );
 }

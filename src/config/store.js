@@ -5,6 +5,13 @@ import { useEffect, useState } from 'react';
 
 export const APP_NAME = 'Cartly';
 
+// Shown in Settings › About
+export const DEVELOPER = {
+  name: 'Muhammad Ehsan Umer',
+  phone: '03047886272',
+  email: 'ehsansukhera55@gmail.com',
+};
+
 // loaded: false until the saved details have been read (avoids flashing "not set up" messages)
 const EMPTY_PROFILE = { name: '', phone: '', address: '', receiptFooter: 'Thank You For Shopping!', loaded: false };
 

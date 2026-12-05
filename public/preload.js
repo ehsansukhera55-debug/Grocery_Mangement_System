@@ -40,10 +40,20 @@ contextBridge.exposeInMainWorld('api', {
     get: () => ipcRenderer.invoke('stats:get'),
     getDashboard: (filter) => ipcRenderer.invoke('stats:getDashboard', filter),
     resetDashboard: () => ipcRenderer.invoke('stats:resetDashboard'),
+    getDashboardDetails: (query) => ipcRenderer.invoke('stats:getDashboardDetails', query),
   },
   settings: {
     getStoreProfile: () => ipcRenderer.invoke('settings:getStoreProfile'),
     updateStoreProfile: (profile) => ipcRenderer.invoke('settings:updateStoreProfile', profile),
+  },
+  backup: {
+    getInfo: () => ipcRenderer.invoke('backup:getInfo'),
+    create: () => ipcRenderer.invoke('backup:create'),
+    chooseRestoreFile: () => ipcRenderer.invoke('backup:chooseRestoreFile'),
+    restore: (filePath) => ipcRenderer.invoke('backup:restore', filePath),
+    setAutoEnabled: (enabled) => ipcRenderer.invoke('backup:setAutoEnabled', enabled),
+    chooseAutoFolder: () => ipcRenderer.invoke('backup:chooseAutoFolder'),
+    showInFolder: (filePath) => ipcRenderer.invoke('backup:showInFolder', filePath),
   },
   // convenience aliases
   getProducts: () => ipcRenderer.invoke('products:get'),

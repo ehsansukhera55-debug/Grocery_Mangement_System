@@ -213,3 +213,200 @@ test('an old Nirala Store database is copied once, and never over existing Cartl
     fs.rmSync(appData, { recursive: true, force: true });
   }
 });
+
+test('reactivating a customer or supplier cannot create duplicates', () => {
+  const t = openTestDb();
+  try {
+    const ali = t.db.addCustomer({ name: 'Ali', phone: '0300-1111111' });
+    t.db.toggleCustomerActive(ali.id, false);
+    t.db.addCustomer({ name: 'Ali Raza', phone: '0300-1111111' }); // phone is free while Ali is inactive
+    assert.throws(() => t.db.toggleCustomerActive(ali.id, true), /Ali Raza.*0300-1111111/);
+    assert.equal(t.db.getCustomerById(ali.id).is_active, 0, 'stays inactive');
+
+    const noPhone = t.db.addCustomer({ name: 'Walk-in Regular' });
+    t.db.toggleCustomerActive(noPhone.id, false);
+    t.db.toggleCustomerActive(noPhone.id, true); // no phone -> nothing to clash with
+    assert.equal(t.db.getCustomerById(noPhone.id).is_active, 1);
+
+    const nestle = t.db.addSupplier({ name: 'Nestle' });
+    t.db.toggleSupplierActive(nestle.id, false);
+    t.db.addSupplier({ name: 'nestle ' });
+    assert.throws(() => t.db.toggleSupplierActive(nestle.id, true), /already exists/);
+  } finally {
+    t.close();
+  }
+});
+
+test('purchase quantities must be whole numbers', () => withShop(({ db, milk, supplier, stock, count }) => {
+  assert.throws(
+    () => db.addPurchase({ supplier_id: supplier.id, items: [{ product_id: milk, quantity: 2.5, unit_cost: 60 }] }),
+    /Quantity for "Milk" must be a whole number/
+  );
+  assert.throws(
+    () => db.addPurchase({ supplier_id: supplier.id, items: [{ product_id: 99999, quantity: 1, unit_cost: 60 }] }),
+    /no longer exists/
+  );
+  assert.equal(stock(milk), 10, 'stock unchanged');
+  assert.equal(count('purchases'), 0);
+
+  const result = db.addPurchase({ supplier_id: supplier.id, items: [{ product_id: milk, quantity: 3, unit_cost: 60.1 }] });
+  assert.equal(result.total_amount, 180.3);
+  assert.equal(stock(milk), 13);
+}));
+
+test('adding a product returns its new id even when the screen sends id: undefined', () => {
+  const t = openTestDb();
+  try {
+    const created = t.db.addProduct({ id: undefined, name: 'Sugar 1kg', price: 160, stock_qty: 0 });
+    assert.equal(typeof created.id, 'number');
+    assert.equal(t.db.getProducts().find(p => p.id === created.id).name, 'Sugar 1kg');
+  } finally {
+    t.close();
+  }
+});
+
+test('dashboard details: daily totals, top products, recent bills and low stock', () => withShop(({ db, milk, bread }) => {
+  db.addSale({ date: '2026-03-01T10:00:00.000Z', items: [{ product_id: milk, quantity: 3, unit_price: 100 }] });
+  db.addSale({ date: '2026-03-02T10:00:00.000Z', items: [{ product_id: bread, quantity: 1, unit_price: 50 }, { product_id: milk, quantity: 1, unit_price: 100 }] });
+
+  const days = [
+    { label: 'Sun', start: '2026-03-01T00:00:00.000Z', end: '2026-03-01T23:59:59.999Z' },
+    { label: 'Mon', start: '2026-03-02T00:00:00.000Z', end: '2026-03-02T23:59:59.999Z' },
+  ];
+  const d = db.getDashboardDetails({ days, startDate: '2026-03-01T00:00:00.000Z', endDate: '2026-03-02T23:59:59.999Z' });
+  assert.deepEqual(d.daily, [{ label: 'Sun', total: 300 }, { label: 'Mon', total: 150 }]);
+  assert.deepEqual(d.topProducts.map(p => [p.name, p.quantity]), [['Milk', 4], ['Bread', 1]]);
+  assert.deepEqual(d.recentSales.map(s => s.total_amount), [150, 300], 'newest first');
+  assert.equal(d.recentSales[0].total_quantity, 2);
+  assert.deepEqual(d.lowStockItems.map(p => p.name), [], 'nothing at or below its reorder level yet');
+
+  db.updateProduct({ ...db.getProducts().find(p => p.id === milk), stock_qty: 2, reorder_level: 5 });
+  assert.deepEqual(db.getDashboardDetails({}).lowStockItems.map(p => [p.name, p.stock_qty]), [['Milk', 2]]);
+
+  db.resetDashboard();
+  const cleared = db.getDashboardDetails({ days, startDate: '2026-03-01T00:00:00.000Z', endDate: '2026-03-02T23:59:59.999Z' });
+  assert.deepEqual(cleared.daily.map(x => x.total), [0, 0]);
+  assert.equal(cleared.topProducts.length, 0);
+  assert.equal(cleared.recentSales.length, 0);
+  assert.equal(cleared.lowStockItems.length, 1, 'low stock is current inventory, not reset');
+}));
+
+// ---------- Backup & restore ----------
+const backup = require(path.join(__dirname, '..', 'public', 'backup.js'));
+
+test('a backup is a complete copy that inspectBackup can read and summarise', async () => {
+  const t = openTestDb();
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'cartly-backups-'));
+  try {
+    t.db.updateStoreProfile({ name: 'Madina Mart' });
+    const milk = t.db.addProduct({ name: 'Milk', price: 100, stock_qty: 10 });
+    t.db.addCustomer({ name: 'Ali' });
+    t.db.addSale({ date: '2026-11-30T10:00:00.000Z', items: [{ product_id: milk.id, quantity: 2, unit_price: 100 }] });
+
+    const file = await t.db.backupTo(path.join(out, 'Cartly-backup.db'));
+    const s = backup.inspectBackup(file);
+    assert.equal(s.shopName, 'Madina Mart');
+    assert.equal(s.products, 1);
+    assert.equal(s.customers, 1);
+    assert.equal(s.sales, 1);
+    assert.equal(s.lastSaleDate, '2026-11-30T10:00:00.000Z');
+  } finally {
+    t.close();
+    fs.rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test('inspectBackup refuses files that are missing, not databases, or not Cartly data', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cartly-bad-'));
+  try {
+    assert.throws(() => backup.inspectBackup(path.join(dir, 'nope.db')), /could not be found/);
+    fs.writeFileSync(path.join(dir, 'notes.db'), 'just some text, not a database');
+    assert.throws(() => backup.inspectBackup(path.join(dir, 'notes.db')), /not a Cartly backup/);
+    const Database = require('better-sqlite3');
+    const other = new Database(path.join(dir, 'other.db'));
+    other.exec('CREATE TABLE recipes (id INTEGER PRIMARY KEY, name TEXT)');
+    other.close();
+    assert.throws(() => backup.inspectBackup(path.join(dir, 'other.db')), /not a Cartly backup/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('restoring brings back the backup exactly, and keeps a safety copy of what was replaced', async () => {
+  const t = openTestDb();
+  const dbMainPath = require.resolve(DB_MAIN);
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'cartly-restore-'));
+  let live = t.db;
+  try {
+    live.addProduct({ name: 'Milk', price: 100, stock_qty: 10 });
+    const file = await live.backupTo(path.join(out, 'backup.db'));
+
+    // Work continues after the backup...
+    live.addProduct({ name: 'Bread', price: 50, stock_qty: 5 });
+    assert.equal(live.getProducts().length, 2);
+
+    const { safetyCopy } = await backup.restoreDatabase({
+      backupFile: file,
+      dbPath: live.getDbPath(),
+      safetyDir: path.join(out, 'safety'),
+      backupCurrent: f => live.backupTo(f),
+      closeDb: () => live.close(),
+      reopenDb: () => { delete require.cache[dbMainPath]; live = require(DB_MAIN); },
+    });
+
+    assert.deepEqual(live.getProducts().map(p => p.name), ['Milk'], 'back to the state at backup time');
+    assert.equal(backup.inspectBackup(safetyCopy).products, 2, 'the replaced data is kept as a safety copy');
+    const milk = live.getProducts()[0];
+    live.addSale({ items: [{ product_id: milk.id, quantity: 1, unit_price: 100 }] });
+    assert.equal(live.getSales({}).length, 1, 'Cartly carries on normally after a restore');
+  } finally {
+    live.close();
+    fs.rmSync(out, { recursive: true, force: true });
+    fs.rmSync(process.env.GROCERY_DB_DIR, { recursive: true, force: true });
+  }
+});
+
+test('restore refuses a bad file and leaves the current data untouched', async () => {
+  const t = openTestDb();
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'cartly-restore-bad-'));
+  try {
+    t.db.addProduct({ name: 'Milk', price: 100 });
+    fs.writeFileSync(path.join(out, 'fake.db'), 'not a database');
+    let closed = false;
+    await assert.rejects(
+      backup.restoreDatabase({
+        backupFile: path.join(out, 'fake.db'), dbPath: t.db.getDbPath(), safetyDir: path.join(out, 'safety'),
+        backupCurrent: f => t.db.backupTo(f), closeDb: () => { closed = true; }, reopenDb: () => {},
+      }),
+      /not a Cartly backup/
+    );
+    assert.equal(closed, false, 'the live data file was never closed or replaced');
+    assert.equal(t.db.getProducts().length, 1);
+  } finally {
+    t.close();
+    fs.rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test('automatic backup runs once a day and keeps only the newest 7', async () => {
+  const t = openTestDb();
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'cartly-auto-'));
+  try {
+    fs.writeFileSync(path.join(folder, 'my-own-file.db'), 'keep me');
+    const day = n => new Date(2026, 10, n, 9, 0);
+    for (let n = 1; n <= 9; n++) {
+      const made = await backup.autoBackupIfDue({ folder, lastAt: null, backupTo: f => t.db.backupTo(f), now: day(n) });
+      assert.ok(made);
+    }
+    const autos = fs.readdirSync(folder).filter(f => f.startsWith('Cartly-auto-'));
+    assert.equal(autos.length, 7);
+    assert.ok(autos.includes('Cartly-auto-2026-11-09_09-00.db') && !autos.includes('Cartly-auto-2026-11-02_09-00.db'), 'oldest removed first');
+    assert.ok(fs.existsSync(path.join(folder, 'my-own-file.db')), 'other files in the folder are never touched');
+
+    const notDue = await backup.autoBackupIfDue({ folder, lastAt: day(9).toISOString(), backupTo: f => t.db.backupTo(f), now: new Date(2026, 10, 9, 20, 0) });
+    assert.equal(notDue, null, 'not again within 24 hours');
+  } finally {
+    t.close();
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});

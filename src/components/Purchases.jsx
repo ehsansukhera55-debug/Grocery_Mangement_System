@@ -1,9 +1,16 @@
 // src/components/Purchases.jsx
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Toast, { useToast } from './Toast';
 import { localDateString } from '../utils/date';
+import { errorMessage } from '../utils/errors';
+import Modal from './Modal';
+import Icon from './Icon';
+import { initialsOf } from '../utils/product';
+import { useConfirm } from './ConfirmDialog';
+import { formatMoney, formatDate, formatDateTime } from '../utils/format';
 
 export default function Purchases() {
+  const [confirmDialog, confirm] = useConfirm();
   const [purchases, setPurchases] = useState([]);
   const [suppliers, setSuppliers] = useState([]);
   const [products, setProducts] = useState([]);
@@ -19,6 +26,12 @@ export default function Purchases() {
 
   // Current Item Input state in New Purchase Modal
   const [currentItemProdId, setCurrentItemProdId] = useState('');
+
+  // Product picker: search by name or barcode, or scan (Enter picks an exact barcode match)
+  const [productQuery, setProductQuery] = useState('');
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const productSearchRef = useRef(null);
+  const qtyInputRef = useRef(null);
   const [currentItemQty, setCurrentItemQty] = useState('');
   const [currentItemCost, setCurrentItemCost] = useState('');
 
@@ -82,6 +95,7 @@ export default function Purchases() {
     setCurrentItemProdId('');
     setCurrentItemQty('');
     setCurrentItemCost('');
+    setProductQuery('');
     setFormError('');
     setNewModalOpen(true);
   }
@@ -101,6 +115,49 @@ export default function Purchases() {
     }
   }
 
+  const productMatches = useMemo(() => {
+    const q = productQuery.trim().toLowerCase();
+    const list = q
+      ? products.filter(p => (p.name || '').toLowerCase().includes(q) || (p.sku || '').toLowerCase().includes(q))
+      : products;
+    return list.slice(0, 50);
+  }, [products, productQuery]);
+
+  function selectProduct(p) {
+    handleProductSelectChange(String(p.id));
+    setProductQuery(p.name);
+    setPickerOpen(false);
+    setTimeout(() => { qtyInputRef.current?.focus(); qtyInputRef.current?.select(); }, 0);
+  }
+
+  function handleProductSearchKeyDown(e) {
+    if (e.key === 'Escape') {
+      setPickerOpen(false);
+      return;
+    }
+    if (e.key !== 'Enter') return;
+    e.preventDefault(); // Enter here must not submit the whole purchase
+    const q = productQuery.trim().toLowerCase();
+    if (!q) return;
+    const exact = products.find(p => (p.sku || '').toLowerCase() === q) ||
+                  products.find(p => (p.name || '').toLowerCase() === q);
+    const pick = exact || (productMatches.length === 1 ? productMatches[0] : null);
+    if (pick) {
+      selectProduct(pick);
+    } else {
+      setPickerOpen(true);
+      setFormError(productMatches.length === 0 ? `No product matches "${productQuery.trim()}"` : 'Several products match — pick one from the list');
+    }
+  }
+
+  // Enter in Quantity / Unit Cost adds the item instead of submitting the purchase
+  function addItemOnEnter(e) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleAddItem();
+    }
+  }
+
   // Add Item to Purchase Items list
   function handleAddItem() {
     setFormError('');
@@ -109,14 +166,14 @@ export default function Purchases() {
       return;
     }
 
-    const qty = parseInt(currentItemQty);
-    const cost = parseFloat(currentItemCost);
+    const qty = Number(currentItemQty);
+    const cost = Number(currentItemCost);
 
-    if (isNaN(qty) || qty <= 0) {
-      setFormError('Quantity must be greater than 0');
+    if (!Number.isInteger(qty) || qty <= 0) {
+      setFormError('Quantity must be a whole number greater than 0');
       return;
     }
-    if (isNaN(cost) || cost < 0) {
+    if (String(currentItemCost).trim() === '' || !Number.isFinite(cost) || cost < 0) {
       setFormError('Purchase cost must be a valid non-negative number');
       return;
     }
@@ -150,10 +207,12 @@ export default function Purchases() {
       setPurchaseItems(prev => [...prev, newItem]);
     }
 
-    // Reset current item inputs
+    // Reset current item inputs, ready for the next product / scan
     setCurrentItemProdId('');
     setCurrentItemQty('');
     setCurrentItemCost('');
+    setProductQuery('');
+    setTimeout(() => productSearchRef.current?.focus(), 0);
   }
 
   // Remove Item from list
@@ -201,18 +260,22 @@ export default function Purchases() {
       loadSuppliersAndProducts();
     } catch (err) {
       console.error('Error saving purchase', err);
-      setFormError(err.message || 'Error saving purchase');
+      setFormError(errorMessage(err, 'Error saving purchase'));
     } finally {
       setSaving(false);
     }
   }
 
   // Handle Cancel New Purchase
-  function handleCancelNewPurchase() {
+  async function handleCancelNewPurchase() {
     if (purchaseItems.length > 0) {
-      const confirmCancel = window.confirm(
-        'Are you sure you want to cancel this purchase?\nAll entered product items will be discarded and no stock will be updated.'
-      );
+      const confirmCancel = await confirm({
+        title: 'Discard this purchase?',
+        message: 'All the product items you entered will be discarded, and no stock will be updated.',
+        confirmLabel: 'Discard',
+        cancelLabel: 'Keep Editing',
+        tone: 'danger'
+      });
       if (!confirmCancel) return;
     }
     setNewModalOpen(false);
@@ -232,479 +295,253 @@ export default function Purchases() {
     }
   }
 
+  const money = formatMoney;
+
   return (
-    <div style={{ padding: 20, maxWidth: 1200, margin: '0 auto' }}>
-      {/* Toast Notification */}
+    <div className="page">
       <Toast toast={toast} />
 
-      {/* Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+      <header className="page-header">
         <div>
-          <h2 style={{ margin: 0, color: '#1e3a8a', display: 'flex', alignItems: 'center', gap: 8 }}>
-            🛒 Purchases Management
-          </h2>
-          <div style={{ fontSize: 13, color: '#6b7280', marginTop: 4 }}>
-            Record supplier purchases, track incoming goods, and receive inventory stock.
-          </div>
+          <h1 className="page-title">Purchases</h1>
+          <p className="page-subtitle">Record stock bought from suppliers. Receiving a purchase adds it to your stock.</p>
         </div>
-        <button
-          className="btn"
-          onClick={handleOpenNewPurchase}
-          style={{ display: 'flex', alignItems: 'center', gap: 6 }}
-        >
-          <span>➕</span> New Purchase
+        <button type="button" className="btn btn-primary" onClick={handleOpenNewPurchase}>
+          <Icon name="plus" strokeWidth={2} /> New Purchase
         </button>
-      </div>
+      </header>
 
-      {/* Purchases History Card */}
-      <div className="card" style={{ width: '100%' }}>
-        <div style={{ marginBottom: 14 }}>
+      <section className="card stack" aria-label="Purchase history">
+        <label className="search-box soft">
+          <Icon name="search" />
           <input
             className="no-drag"
             placeholder="Search by Purchase # or Supplier name..."
+            aria-label="Search purchases"
             value={searchQuery}
             onChange={handleSearchChange}
             disabled={newModalOpen || !!inspectPurchase}
             onFocus={e => e.target.select?.()}
-            style={{ width: '100%', padding: '10px 12px', borderRadius: 6, border: '1px solid #d1d5db', fontSize: 13 }}
           />
-        </div>
+        </label>
 
-        <table className="table" style={{ width: '100%' }}>
-          <thead>
-            <tr>
-              <th>Purchase #</th>
-              <th>Supplier</th>
-              <th>Date</th>
-              <th style={{ textAlign: 'center' }}>Items</th>
-              <th style={{ textAlign: 'center' }}>Units Received</th>
-              <th style={{ textAlign: 'right' }}>Total Amount</th>
-              <th style={{ textAlign: 'center' }}>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {loading ? (
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
               <tr>
-                <td colSpan="7" style={{ textAlign: 'center', padding: 24, color: '#9ca3af' }}>
-                  Loading purchases...
-                </td>
+                <th>Purchase #</th>
+                <th>Supplier</th>
+                <th>Date</th>
+                <th className="text-center">Items</th>
+                <th className="text-center">Units Received</th>
+                <th className="text-right">Total Amount</th>
+                <th className="text-right">Actions</th>
               </tr>
-            ) : purchases.length === 0 ? (
-              <tr>
-                <td colSpan="7" style={{ textAlign: 'center', padding: 28, color: '#9ca3af' }}>
-                  {searchQuery ? 'No purchases matching your search' : 'No purchases recorded yet. Click "+ New Purchase" to receive stock.'}
-                </td>
-              </tr>
-            ) : (
-              purchases.map(p => (
-                <tr key={p.id}>
-                  <td>
-                    <span style={{ fontWeight: 700, color: '#1e40af' }}>
-                      {p.purchase_number || `PUR-${String(p.id).padStart(4, '0')}`}
-                    </span>
-                  </td>
-                  <td>
-                    <span style={{ fontWeight: 500, color: '#111827' }}>
-                      🏢 {p.supplier_name || 'No Supplier'}
-                    </span>
-                  </td>
-                  <td>
-                    <span style={{ fontSize: 13, color: '#4b5563' }}>
-                      {new Date(p.purchase_date || p.created_at).toLocaleDateString([], { dateStyle: 'medium' })}
-                    </span>
-                  </td>
-                  <td style={{ textAlign: 'center' }}>
-                    <span style={{ fontWeight: 600 }}>{p.items_count || 0}</span>
-                  </td>
-                  <td style={{ textAlign: 'center' }}>
-                    <span style={{ fontWeight: 600, color: '#059669' }}>+{p.total_quantity || 0}</span>
-                  </td>
-                  <td style={{ textAlign: 'right', fontWeight: 700, color: '#111827' }}>
-                    Rs {Number(p.total_amount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                  </td>
-                  <td style={{ textAlign: 'center' }}>
-                    <button
-                      className="btn secondary"
-                      style={{ padding: '4px 10px', fontSize: 12 }}
-                      onClick={() => handleViewDetails(p.id)}
-                    >
-                      🔍 View Details
-                    </button>
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      {/* ============================================================ */}
-      {/* NEW PURCHASE MODAL                                           */}
-      {/* ============================================================ */}
-      {newModalOpen && (
-        <div
-          className="modal-backdrop no-drag"
-          style={{
-            position: 'fixed',
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
-            background: 'rgba(0,0,0,0.5)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 9999,
-            pointerEvents: 'auto'
-          }}
-          onClick={handleCancelNewPurchase}
-        >
-          <div
-            className="card no-drag"
-            style={{
-              width: 720,
-              maxWidth: '95%',
-              maxHeight: '92vh',
-              overflowY: 'auto',
-              padding: 24,
-              boxShadow: '0 20px 25px -5px rgba(0,0,0,0.15)',
-              pointerEvents: 'auto'
-            }}
-            onClick={e => e.stopPropagation()}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-              <h3 style={{ margin: 0, color: '#1e3a8a', display: 'flex', alignItems: 'center', gap: 6 }}>
-                <span>📦</span> New Stock Purchase
-              </h3>
-              <button
-                className="btn secondary"
-                style={{ padding: '2px 8px', fontSize: 14 }}
-                onClick={handleCancelNewPurchase}
-                title="Close"
-              >
-                ✕
-              </button>
-            </div>
-
-            {formError && (
-              <div style={{ background: '#fee2e2', color: '#b91c1c', padding: 10, borderRadius: 6, fontSize: 13, marginBottom: 14 }}>
-                ⚠️ {formError}
-              </div>
-            )}
-
-            <form onSubmit={handleSubmitPurchase}>
-              {/* Header Info: Supplier & Date */}
-              <div style={{ display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: 14, marginBottom: 14 }}>
-                <div>
-                  <label style={{ fontSize: 12, fontWeight: 600, color: '#374151', display: 'block', marginBottom: 4 }}>
-                    Supplier *
-                  </label>
-                  <select
-                    className="no-drag"
-                    required
-                    value={selectedSupplierId}
-                    onChange={e => setSelectedSupplierId(e.target.value)}
-                    style={{ width: '100%', padding: '8px 10px', borderRadius: 6, border: '1px solid #d1d5db', fontSize: 13, background: '#fff' }}
-                  >
-                    <option value="">-- Select Active Supplier --</option>
-                    {suppliers.map(s => (
-                      <option key={s.id} value={s.id}>
-                        {s.name} {s.contact_person ? `(${s.contact_person})` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label style={{ fontSize: 12, fontWeight: 600, color: '#374151', display: 'block', marginBottom: 4 }}>
-                    Purchase Date
-                  </label>
-                  <input
-                    type="date"
-                    className="no-drag"
-                    value={purchaseDate}
-                    onChange={e => setPurchaseDate(e.target.value)}
-                    style={{ width: '100%', padding: '7px 10px', borderRadius: 6, border: '1px solid #d1d5db', fontSize: 13 }}
-                  />
-                </div>
-              </div>
-
-              {/* Product Item Builder Section */}
-              <div style={{ background: '#f8fafc', padding: 14, borderRadius: 8, border: '1px solid #e2e8f0', marginBottom: 16 }}>
-                <div style={{ fontSize: 13, fontWeight: 700, color: '#1e293b', marginBottom: 10 }}>
-                  Add Products to Purchase
-                </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1.2fr auto', gap: 10, alignItems: 'flex-end' }}>
-                  <div>
-                    <label style={{ fontSize: 11, fontWeight: 600, color: '#4b5563', display: 'block', marginBottom: 4 }}>
-                      Product
-                    </label>
-                    <select
-                      className="no-drag"
-                      value={currentItemProdId}
-                      onChange={e => handleProductSelectChange(e.target.value)}
-                      style={{ width: '100%', padding: '7px 8px', borderRadius: 6, border: '1px solid #d1d5db', fontSize: 13, background: '#fff' }}
-                    >
-                      <option value="">-- Choose Product --</option>
-                      {products.map(p => (
-                        <option key={p.id} value={p.id}>
-                          {p.name} (Stock: {p.stock_qty})
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label style={{ fontSize: 11, fontWeight: 600, color: '#4b5563', display: 'block', marginBottom: 4 }}>
-                      Quantity
-                    </label>
-                    <input
-                      type="number"
-                      min="1"
-                      placeholder="Qty"
-                      className="no-drag"
-                      value={currentItemQty}
-                      onChange={e => setCurrentItemQty(e.target.value)}
-                      onFocus={e => e.target.select?.()}
-                      style={{ width: '100%', padding: '7px 8px', borderRadius: 6, border: '1px solid #d1d5db', fontSize: 13 }}
-                    />
-                  </div>
-
-                  <div>
-                    <label style={{ fontSize: 11, fontWeight: 600, color: '#4b5563', display: 'block', marginBottom: 4 }}>
-                      Unit Cost (Rs)
-                    </label>
-                    <input
-                      type="number"
-                      step="any"
-                      min="0"
-                      placeholder="Cost"
-                      className="no-drag"
-                      value={currentItemCost}
-                      onChange={e => setCurrentItemCost(e.target.value)}
-                      onFocus={e => e.target.select?.()}
-                      style={{ width: '100%', padding: '7px 8px', borderRadius: 6, border: '1px solid #d1d5db', fontSize: 13 }}
-                    />
-                  </div>
-
-                  <div>
-                    <button
-                      type="button"
-                      className="btn secondary"
-                      onClick={handleAddItem}
-                      style={{ padding: '7px 14px', fontSize: 13, whiteSpace: 'nowrap' }}
-                    >
-                      ➕ Add Item
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* Items Table */}
-              <div style={{ marginBottom: 16 }}>
-                <div style={{ fontSize: 12, fontWeight: 600, color: '#4b5563', marginBottom: 6 }}>
-                  Purchase Items ({purchaseItems.length})
-                </div>
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
-                  <thead>
-                    <tr style={{ background: '#f1f5f9', borderBottom: '1px solid #cbd5e1', textAlign: 'left' }}>
-                      <th style={{ padding: '8px 10px' }}>Product</th>
-                      <th style={{ padding: '8px 10px', textAlign: 'center' }}>Current Stock</th>
-                      <th style={{ padding: '8px 10px', textAlign: 'center' }}>Purchased Qty</th>
-                      <th style={{ padding: '8px 10px', textAlign: 'right' }}>Unit Cost</th>
-                      <th style={{ padding: '8px 10px', textAlign: 'right' }}>Line Total</th>
-                      <th style={{ padding: '8px 10px', textAlign: 'center' }}>Action</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {purchaseItems.length === 0 ? (
-                      <tr>
-                        <td colSpan="6" style={{ textAlign: 'center', padding: 20, color: '#94a3b8', background: '#fafafa' }}>
-                          No products added yet. Select a product and click "+ Add Item" above.
-                        </td>
-                      </tr>
-                    ) : (
-                      purchaseItems.map((item, idx) => (
-                        <tr key={idx} style={{ borderBottom: '1px solid #e2e8f0' }}>
-                          <td style={{ padding: '8px 10px' }}>
-                            <div style={{ fontWeight: 600 }}>{item.product_name}</div>
-                            {item.product_sku && <div style={{ fontSize: 11, color: '#64748b' }}>SKU: {item.product_sku}</div>}
-                          </td>
-                          <td style={{ padding: '8px 10px', textAlign: 'center', color: '#64748b' }}>
-                            {item.current_stock}
-                          </td>
-                          <td style={{ padding: '8px 10px', textAlign: 'center', fontWeight: 700, color: '#059669' }}>
-                            +{item.quantity}
-                          </td>
-                          <td style={{ padding: '8px 10px', textAlign: 'right' }}>
-                            Rs {Number(item.unit_cost).toFixed(2)}
-                          </td>
-                          <td style={{ padding: '8px 10px', textAlign: 'right', fontWeight: 700 }}>
-                            Rs {Number(item.line_total).toFixed(2)}
-                          </td>
-                          <td style={{ padding: '8px 10px', textAlign: 'center' }}>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveItem(idx)}
-                              style={{ background: 'none', border: 'none', color: '#ef4444', cursor: 'pointer', fontSize: 14 }}
-                              title="Remove item"
-                            >
-                              ✕
-                            </button>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-
-              {/* Notes & Grand Total summary */}
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 20, marginBottom: 18 }}>
-                <div style={{ flex: 1 }}>
-                  <label style={{ fontSize: 12, fontWeight: 600, color: '#374151', display: 'block', marginBottom: 4 }}>
-                    Notes / Invoice Reference
-                  </label>
-                  <input
-                    className="no-drag"
-                    placeholder="e.g. Invoice #N-8841, delivered by truck"
-                    value={purchaseNotes}
-                    onChange={e => setPurchaseNotes(e.target.value)}
-                    style={{ width: '100%', padding: '6px 10px', borderRadius: 6, border: '1px solid #d1d5db', fontSize: 12 }}
-                  />
-                </div>
-
-                <div style={{ textAlign: 'right', minWidth: 200 }}>
-                  <div style={{ fontSize: 12, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                    Total Purchase
-                  </div>
-                  <div style={{ fontSize: 24, fontWeight: 700, color: '#1e40af', marginTop: 2 }}>
-                    Rs {Number(grandTotal).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                  </div>
-                </div>
-              </div>
-
-              {/* Action Buttons */}
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, borderTop: '1px solid #e2e8f0', paddingTop: 14 }}>
-                <button
-                  type="button"
-                  className="btn secondary"
-                  onClick={handleCancelNewPurchase}
-                  disabled={saving}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="btn"
-                  disabled={saving || purchaseItems.length === 0}
-                  style={{ minWidth: 160 }}
-                >
-                  {saving ? 'Receiving Stock...' : '📥 Receive Purchase'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* ============================================================ */}
-      {/* VIEW PURCHASE DETAILS MODAL                                  */}
-      {/* ============================================================ */}
-      {inspectPurchase && (
-        <div
-          style={{
-            position: 'fixed',
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
-            background: 'rgba(0,0,0,0.5)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 10000
-          }}
-          onClick={() => setInspectPurchase(null)}
-        >
-          <div
-            className="card"
-            style={{ width: 560, maxWidth: '92%', maxHeight: '88vh', overflowY: 'auto', padding: 24 }}
-            onClick={e => e.stopPropagation()}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #e5e7eb', paddingBottom: 10 }}>
-              <div>
-                <h3 style={{ margin: 0, color: '#1e3a8a' }}>
-                  📦 Purchase #{inspectPurchase.purchase_number || `PUR-${String(inspectPurchase.id).padStart(4, '0')}`}
-                </h3>
-                <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>
-                  Stock received on {new Date(inspectPurchase.purchase_date || inspectPurchase.created_at).toLocaleString()}
-                </div>
-              </div>
-              <button
-                className="btn secondary"
-                style={{ padding: '2px 8px' }}
-                onClick={() => setInspectPurchase(null)}
-              >
-                ✕
-              </button>
-            </div>
-
-            <div style={{ fontSize: 13, margin: '14px 0', background: '#f8fafc', padding: 12, borderRadius: 6 }}>
-              <div><strong>Supplier:</strong> {inspectPurchase.supplier_name}</div>
-              {inspectPurchase.supplier_phone && <div><strong>Phone:</strong> {inspectPurchase.supplier_phone}</div>}
-              {inspectPurchase.supplier_contact && <div><strong>Contact Person:</strong> {inspectPurchase.supplier_contact}</div>}
-              {inspectPurchase.notes && <div><strong>Notes:</strong> {inspectPurchase.notes}</div>}
-            </div>
-
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, margin: '14px 0' }}>
-              <thead>
-                <tr style={{ borderBottom: '1px solid #cbd5e1', textAlign: 'left', background: '#f1f5f9' }}>
-                  <th style={{ padding: '6px 8px' }}>Product</th>
-                  <th style={{ padding: '6px 8px', textAlign: 'center' }}>Qty Received</th>
-                  <th style={{ padding: '6px 8px', textAlign: 'right' }}>Cost / Unit</th>
-                  <th style={{ padding: '6px 8px', textAlign: 'right' }}>Line Total</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(inspectPurchase.items || []).map(item => (
-                  <tr key={item.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                    <td style={{ padding: '8px' }}>
-                      <div style={{ fontWeight: 600 }}>{item.product_name}</div>
-                      {item.product_sku && <div style={{ fontSize: 11, color: '#94a3b8' }}>SKU: {item.product_sku}</div>}
+            </thead>
+            <tbody>
+              {loading ? (
+                <tr><td colSpan={7} className="empty">Loading purchases...</td></tr>
+              ) : purchases.length === 0 ? (
+                <tr><td colSpan={7} className="empty">{searchQuery ? 'No purchases match your search.' : 'No purchases recorded yet. Click "New Purchase" to receive stock.'}</td></tr>
+              ) : (
+                purchases.map(p => (
+                  <tr key={p.id} style={{ cursor: 'pointer' }} onClick={() => handleViewDetails(p.id)}>
+                    <td className="strong text-primary">{p.purchase_number || `PUR-${String(p.id).padStart(4, '0')}`}</td>
+                    <td>
+                      <div className="row" style={{ gap: 10 }}>
+                        <span className="tile sm tint-teal">{initialsOf(p.supplier_name || '?')}</span>
+                        <span className="cell-title">{p.supplier_name || 'No Supplier'}</span>
+                      </div>
                     </td>
-                    <td style={{ padding: '8px', textAlign: 'center', fontWeight: 600, color: '#059669' }}>
-                      +{item.quantity}
-                    </td>
-                    <td style={{ padding: '8px', textAlign: 'right' }}>
-                      Rs {Number(item.unit_cost).toFixed(2)}
-                    </td>
-                    <td style={{ padding: '8px', textAlign: 'right', fontWeight: 700 }}>
-                      Rs {Number(item.line_total).toFixed(2)}
+                    <td className="muted">{formatDate(p.purchase_date || p.created_at)}</td>
+                    <td className="text-center num" style={{ fontWeight: 600 }}>{p.items_count || 0}</td>
+                    <td className="text-center"><span className="badge badge-success">+{p.total_quantity || 0}</span></td>
+                    <td className="text-right num strong">{money(p.total_amount)}</td>
+                    <td onClick={e => e.stopPropagation()}>
+                      <div className="actions">
+                        <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleViewDetails(p.id)}>
+                          <Icon name="eye" size={16} /> View Details
+                        </button>
+                      </div>
                     </td>
                   </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* New purchase (opens only from New Purchase) */}
+      {newModalOpen && (
+        <Modal
+          size="xl"
+          title="New Stock Purchase"
+          icon={<span className="modal-icon tint-teal"><Icon name="clipboard" /></span>}
+          onClose={handleCancelNewPurchase}
+          onSubmit={handleSubmitPurchase}
+          footer={<>
+            <span className="left row" style={{ gap: 8 }}>
+              <span className="small faint" style={{ textTransform: 'uppercase', letterSpacing: '0.05em', fontWeight: 600 }}>Total Purchase</span>
+              <span className="num" style={{ fontFamily: 'var(--font-display)', fontSize: 22, fontWeight: 800, color: 'var(--primary-hover)' }}>{money(grandTotal)}</span>
+            </span>
+            <button type="button" className="btn btn-secondary" onClick={handleCancelNewPurchase} disabled={saving}>Cancel</button>
+            <button type="submit" className="btn btn-primary" disabled={saving || purchaseItems.length === 0} style={{ minWidth: 170 }}>
+              <Icon name="download" /> {saving ? 'Receiving Stock...' : 'Receive Purchase'}
+            </button>
+          </>}
+        >
+          {formError && <div className="alert alert-error"><Icon name="alert" /><div className="grow">{formError}</div></div>}
+
+          <div className="grid-2">
+            <label className="field">
+              <span className="field-label">Supplier *</span>
+              <select className="select no-drag" required value={selectedSupplierId} onChange={e => setSelectedSupplierId(e.target.value)}>
+                <option value="">-- Select Active Supplier --</option>
+                {suppliers.map(s => (
+                  <option key={s.id} value={s.id}>{s.name} {s.contact ? `(${s.contact})` : ''}</option>
                 ))}
-              </tbody>
-            </table>
+              </select>
+            </label>
+            <label className="field">
+              <span className="field-label">Purchase Date</span>
+              <input type="date" className="input no-drag" value={purchaseDate} onChange={e => setPurchaseDate(e.target.value)} />
+            </label>
+          </div>
 
-            <div style={{ borderTop: '2px solid #111827', paddingTop: 10, display: 'flex', justifyContent: 'space-between', fontSize: 16, fontWeight: 700 }}>
-              <span>Total Purchase Amount:</span>
-              <span style={{ color: '#1e40af' }}>
-                Rs {Number(inspectPurchase.total_amount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-              </span>
-            </div>
-
-            <div style={{ marginTop: 18, display: 'flex', justifyContent: 'flex-end' }}>
-              <button
-                className="btn secondary"
-                onClick={() => setInspectPurchase(null)}
-              >
-                Close
-              </button>
+          {/* Item builder: search or scan a product, then quantity and cost */}
+          <div className="card card-tight" style={{ background: 'var(--surface-2)' }}>
+            <div className="card-title" style={{ fontSize: 14, marginBottom: 10 }}>Add Products to Purchase</div>
+            <div style={{ display: 'grid', gridTemplateColumns: '2fr 0.8fr 1fr auto', gap: 10, alignItems: 'end' }}>
+              <div className="field">
+                <span className="field-label">Product</span>
+                <div style={{ position: 'relative' }}>
+                  <label className="search-box" style={{ borderColor: currentItemProdId ? 'var(--success)' : undefined }}>
+                    <Icon name={currentItemProdId ? 'check' : 'barcode'} className={currentItemProdId ? 'text-success' : ''} />
+                    <input
+                      ref={productSearchRef}
+                      className="no-drag"
+                      placeholder="Search name or scan barcode..."
+                      aria-label="Search or scan a product"
+                      value={productQuery}
+                      onChange={e => {
+                        setProductQuery(e.target.value);
+                        setPickerOpen(true);
+                        if (currentItemProdId) handleProductSelectChange(''); // typing again clears the choice
+                      }}
+                      onFocus={() => setPickerOpen(true)}
+                      onBlur={() => setTimeout(() => setPickerOpen(false), 150)}
+                      onKeyDown={handleProductSearchKeyDown}
+                    />
+                  </label>
+                  {pickerOpen && !currentItemProdId && (
+                    <div className="card" style={{ position: 'absolute', top: 'calc(100% + 4px)', left: 0, right: 0, zIndex: 20, padding: 4, maxHeight: 240, overflowY: 'auto', boxShadow: 'var(--shadow-lg)' }}>
+                      {productMatches.length === 0 ? (
+                        <div className="empty-state" style={{ padding: 10 }}>No matching product</div>
+                      ) : productMatches.map(p => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          className="nav-item"
+                          style={{ color: 'var(--text)', minHeight: 46, flexDirection: 'column', alignItems: 'stretch', justifyContent: 'center', gap: 0 }}
+                          onMouseDown={e => { e.preventDefault(); selectProduct(p); }}
+                        >
+                          <span style={{ fontWeight: 600 }}>{p.name}</span>
+                          <span className="small faint">{p.sku ? `Barcode: ${p.sku} · ` : ''}Stock: {p.stock_qty}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <label className="field">
+                <span className="field-label">Quantity</span>
+                <input ref={qtyInputRef} type="number" min="1" step="1" placeholder="Qty" className="input no-drag" value={currentItemQty} onChange={e => setCurrentItemQty(e.target.value)} onKeyDown={addItemOnEnter} onFocus={e => e.target.select?.()} />
+              </label>
+              <label className="field">
+                <span className="field-label">Unit Cost (Rs)</span>
+                <input type="number" step="any" min="0" placeholder="Cost" className="input no-drag" value={currentItemCost} onChange={e => setCurrentItemCost(e.target.value)} onKeyDown={addItemOnEnter} onFocus={e => e.target.select?.()} />
+              </label>
+              <button type="button" className="btn btn-outline" onClick={handleAddItem}><Icon name="plus" size={16} strokeWidth={2} /> Add Item</button>
             </div>
           </div>
-        </div>
+
+          <div>
+            <div className="field-label" style={{ marginBottom: 6 }}>Purchase Items ({purchaseItems.length})</div>
+            <div className="table-wrap">
+              <table className="table compact">
+                <thead>
+                  <tr>
+                    <th>Product</th>
+                    <th className="text-center">Current Stock</th>
+                    <th className="text-center">Purchased Qty</th>
+                    <th className="text-right">Unit Cost</th>
+                    <th className="text-right">Line Total</th>
+                    <th className="text-right"><span className="sr-only">Remove</span></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {purchaseItems.length === 0 ? (
+                    <tr><td colSpan={6} className="empty">No products added yet. Search or scan a product above and click "Add Item".</td></tr>
+                  ) : purchaseItems.map((item, idx) => (
+                    <tr key={idx}>
+                      <td><div style={{ fontWeight: 600 }}>{item.product_name}</div>{item.product_sku && <div className="cell-sub">{item.product_sku}</div>}</td>
+                      <td className="text-center num muted">{item.current_stock}</td>
+                      <td className="text-center"><span className="badge badge-success">+{item.quantity}</span></td>
+                      <td className="text-right num">{money(item.unit_cost)}</td>
+                      <td className="text-right num strong">{money(item.line_total)}</td>
+                      <td className="text-right"><button type="button" className="icon-btn danger" onClick={() => handleRemoveItem(idx)} aria-label={`Remove ${item.product_name}`} title="Remove item"><Icon name="x" size={16} strokeWidth={2} /></button></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <label className="field">
+            <span className="field-label">Notes / Invoice Reference</span>
+            <input className="input no-drag" placeholder="e.g. Invoice #N-8841, delivered by truck" value={purchaseNotes} onChange={e => setPurchaseNotes(e.target.value)} />
+          </label>
+        </Modal>
       )}
+
+      {/* Purchase details (opens on View Details) */}
+      {inspectPurchase && (
+        <Modal
+          size="lg"
+          title={`Purchase ${inspectPurchase.purchase_number || `PUR-${String(inspectPurchase.id).padStart(4, '0')}`}`}
+          icon={<span className="modal-icon tint-teal"><Icon name="clipboard" /></span>}
+          onClose={() => setInspectPurchase(null)}
+          footer={<button type="button" className="btn btn-primary" onClick={() => setInspectPurchase(null)}>Close</button>}
+        >
+          <div className="small faint">Stock received on {formatDateTime(inspectPurchase.purchase_date || inspectPurchase.created_at)}</div>
+          <div className="note-box">
+            <div className="detail-row"><span>Supplier</span><span>{inspectPurchase.supplier_name}</span></div>
+            {inspectPurchase.supplier_phone && <div className="detail-row"><span>Phone</span><span>{inspectPurchase.supplier_phone}</span></div>}
+            {inspectPurchase.supplier_contact && <div className="detail-row"><span>Contact Person</span><span>{inspectPurchase.supplier_contact}</span></div>}
+            {inspectPurchase.notes && <div className="detail-row"><span>Notes</span><span>{inspectPurchase.notes}</span></div>}
+          </div>
+          <table className="table compact">
+            <thead><tr><th>Product</th><th className="text-center">Qty Received</th><th className="text-right">Cost / Unit</th><th className="text-right">Line Total</th></tr></thead>
+            <tbody>
+              {(inspectPurchase.items || []).map(item => (
+                <tr key={item.id}>
+                  <td><div style={{ fontWeight: 600 }}>{item.product_name}</div>{item.product_sku && <div className="cell-sub">{item.product_sku}</div>}</td>
+                  <td className="text-center"><span className="badge badge-success">+{item.quantity}</span></td>
+                  <td className="text-right num">{money(item.unit_cost)}</td>
+                  <td className="text-right num strong">{money(item.line_total)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div className="row between" style={{ borderTop: '2px solid var(--text)', paddingTop: 10, fontSize: 16, fontWeight: 700 }}>
+            <span>Total Purchase Amount</span>
+            <span className="num text-primary">{money(inspectPurchase.total_amount)}</span>
+          </div>
+        </Modal>
+      )}
+
+      {confirmDialog}
     </div>
   );
 }

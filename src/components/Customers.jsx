@@ -2,8 +2,15 @@
 import React, { useEffect, useState, useRef } from 'react';
 import Toast, { useToast } from './Toast';
 import { printReceipt } from '../utils/receipt';
+import { errorMessage } from '../utils/errors';
+import Modal from './Modal';
+import Icon from './Icon';
+import { initialsOf } from '../utils/product';
+import { useConfirm } from './ConfirmDialog';
+import { formatMoney, formatDate, formatDateTime } from '../utils/format';
 
 export default function Customers() {
+  const [confirmDialog, confirm] = useConfirm();
   const [customers, setCustomers] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterActiveOnly, setFilterActiveOnly] = useState(false);
@@ -149,7 +156,7 @@ export default function Customers() {
       }
     } catch (err) {
       console.error('Customer save error', err);
-      setFormError(err.message || 'Error saving customer');
+      setFormError(errorMessage(err, 'Error saving customer'));
     } finally {
       setSaving(false);
     }
@@ -160,9 +167,12 @@ export default function Customers() {
     const actionName = newActiveState ? 'activate' : 'deactivate';
 
     if (newActiveState === 0) {
-      const confirmDeactivate = window.confirm(
-        `Are you sure you want to deactivate "${c.name}"?\nInactive customers will not appear in the Sales selector, but all past purchase history will remain intact.`
-      );
+      const confirmDeactivate = await confirm({
+        title: 'Deactivate customer?',
+        message: `"${c.name}" will no longer appear in the Sales customer list.\nAll of their past purchase history stays intact, and you can reactivate them at any time.`,
+        confirmLabel: 'Deactivate',
+        tone: 'danger'
+      });
       if (!confirmDeactivate) return;
     }
 
@@ -175,7 +185,7 @@ export default function Customers() {
       }
     } catch (err) {
       console.error('Error toggling customer status', err);
-      showToast('Error changing customer status', 'error');
+      showToast(errorMessage(err, 'Error changing customer status'), 'error');
     }
   }
 
@@ -213,555 +223,256 @@ export default function Customers() {
     }
   }
 
+  const money = formatMoney;
+
   return (
-    <div style={{ padding: 20 }}>
-      {/* Toast Notification */}
+    <div className="page">
       <Toast toast={toast} />
 
-      {/* Header */}
-      <div className="header">
+      <header className="page-header">
         <div>
-          <h2 style={{ margin: 0 }}>👥 Customers Management</h2>
-          <div style={{ fontSize: 13, color: '#6b7280', marginTop: 4 }}>
-            Manage registered store customers, track credit and purchase histories.
-          </div>
+          <h1 className="page-title">Customers</h1>
+          <p className="page-subtitle">Registered customers, their purchase history and spending.</p>
         </div>
-        <button className="btn" onClick={openAddModal} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <span>➕</span> Add Customer
+        <button type="button" className="btn btn-primary" onClick={openAddModal}>
+          <Icon name="userPlus" /> Add Customer
         </button>
-      </div>
+      </header>
 
-      {/* Main Layout: Table + Details Panel */}
-      <div style={{ display: 'flex', gap: 16, marginTop: 16 }}>
-        {/* Left Column: Customer Directory Table */}
-        <div style={{ flex: 1 }} className="card">
-          <div style={{ display: 'flex', gap: 12, marginBottom: 16, alignItems: 'center' }}>
-            <div style={{ flex: 1 }}>
-              <input
-                className="no-drag"
-                placeholder="Search by customer name, phone, or email..."
-                value={searchQuery}
-                onChange={handleSearchChange}
-                disabled={modalOpen || !!inspectSale}
-                onFocus={e => e.target.select?.()}
-                style={{
-                  width: '100%',
-                  padding: '9px 12px',
-                  borderRadius: 6,
-                  border: '1px solid #d1d5db',
-                  fontSize: 14
-                }}
-              />
-            </div>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, color: '#4b5563', cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={filterActiveOnly}
-                onChange={e => setFilterActiveOnly(e.target.checked)}
-              />
-              Active only
-            </label>
-          </div>
-
-          <div style={{ overflowX: 'auto' }}>
-            <table className="table" style={{ width: '100%' }}>
-              <thead>
-                <tr>
-                  <th>Customer</th>
-                  <th>Phone</th>
-                  <th style={{ textAlign: 'right' }}>Orders</th>
-                  <th style={{ textAlign: 'right' }}>Total Spent</th>
-                  <th>Last Purchase</th>
-                  <th>Status</th>
-                  <th style={{ textAlign: 'center' }}>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {loading && (
-                  <tr>
-                    <td colSpan={7} style={{ textAlign: 'center', padding: 24, color: '#6b7280' }}>
-                      Loading customers...
-                    </td>
-                  </tr>
-                )}
-                {!loading && customers.length === 0 && (
-                  <tr>
-                    <td colSpan={7} style={{ textAlign: 'center', padding: 32, color: '#9ca3af' }}>
-                      No customers found. Click <strong>+ Add Customer</strong> to create one.
-                    </td>
-                  </tr>
-                )}
-                {!loading &&
-                  customers.map(c => {
-                    const isSelected = selectedCustomer?.id === c.id;
-                    return (
-                      <tr
-                        key={c.id}
-                        style={{
-                          background: isSelected ? '#eff6ff' : undefined,
-                          cursor: 'pointer'
-                        }}
-                        onClick={() => viewCustomerDetails(c)}
-                      >
-                        <td>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                            <span style={{ fontWeight: 600, color: '#111827' }}>{c.name}</span>
-                            {c.customer_type === 'wholesale' ? (
-                              <span
-                                style={{
-                                  fontSize: 10,
-                                  fontWeight: 700,
-                                  background: '#f5f3ff',
-                                  color: '#7c3aed',
-                                  border: '1px solid #ddd6fe',
-                                  padding: '1px 6px',
-                                  borderRadius: 10
-                                }}
-                              >
-                                📦 Wholesale
-                              </span>
-                            ) : (
-                              <span
-                                style={{
-                                  fontSize: 10,
-                                  fontWeight: 600,
-                                  background: '#eff6ff',
-                                  color: '#2563eb',
-                                  border: '1px solid #bfdbfe',
-                                  padding: '1px 6px',
-                                  borderRadius: 10
-                                }}
-                              >
-                                🛍️ Retail
-                              </span>
-                            )}
-                          </div>
-                          {c.email && <div style={{ fontSize: 12, color: '#6b7280' }}>{c.email}</div>}
-                        </td>
-                        <td>{c.phone || <span style={{ color: '#9ca3af' }}>—</span>}</td>
-                        <td style={{ textAlign: 'right', fontWeight: 600 }}>{c.orders_count || 0}</td>
-                        <td style={{ textAlign: 'right', fontWeight: 700, color: '#15803d' }}>
-                          Rs {Number(c.total_spent || 0).toFixed(2)}
-                        </td>
-                        <td style={{ fontSize: 13, color: '#4b5563' }}>
-                          {c.last_purchase_date
-                            ? new Date(c.last_purchase_date).toLocaleDateString()
-                            : <span style={{ color: '#9ca3af' }}>Never</span>}
-                        </td>
-                        <td>
-                          <span
-                            style={{
-                              display: 'inline-block',
-                              padding: '2px 8px',
-                              borderRadius: 12,
-                              fontSize: 11,
-                              fontWeight: 600,
-                              background: c.is_active ? '#dcfce7' : '#fee2e2',
-                              color: c.is_active ? '#15803d' : '#b91c1c'
-                            }}
-                          >
-                            {c.is_active ? 'Active' : 'Inactive'}
-                          </span>
-                        </td>
-                        <td style={{ textAlign: 'center' }} onClick={e => e.stopPropagation()}>
-                          <div style={{ display: 'flex', gap: 6, justifyContent: 'center' }}>
-                            <button
-                              className="btn secondary"
-                              style={{ padding: '4px 8px', fontSize: 12 }}
-                              onClick={() => viewCustomerDetails(c)}
-                              title="View Customer Profile"
-                            >
-                              👁️ View
-                            </button>
-                            <button
-                              className="btn secondary"
-                              style={{ padding: '4px 8px', fontSize: 12 }}
-                              onClick={() => openEditModal(c)}
-                              title="Edit Customer"
-                            >
-                              ✏️ Edit
-                            </button>
-                            <button
-                              className="btn"
-                              style={{
-                                padding: '4px 8px',
-                                fontSize: 12,
-                                background: c.is_active ? '#ef4444' : '#10b981'
-                              }}
-                              onClick={() => handleToggleActive(c)}
-                              title={c.is_active ? 'Deactivate Customer' : 'Reactivate Customer'}
-                            >
-                              {c.is_active ? 'Deactivate' : 'Reactivate'}
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-              </tbody>
-            </table>
-          </div>
+      <section className="card stack" aria-label="Customer list">
+        <div className="row-wrap between">
+          <label className="search-box soft" style={{ flex: '1 1 320px' }}>
+            <Icon name="search" />
+            <input
+              className="no-drag"
+              placeholder="Search by customer name, phone, or email..."
+              aria-label="Search customers"
+              value={searchQuery}
+              onChange={handleSearchChange}
+              disabled={modalOpen || !!inspectSale}
+              onFocus={e => e.target.select?.()}
+            />
+          </label>
+          <label className="checkbox">
+            <input type="checkbox" checked={filterActiveOnly} onChange={e => setFilterActiveOnly(e.target.checked)} />
+            Active only
+          </label>
         </div>
 
-        {/* Right Column: Customer Details & Purchase History */}
-        {selectedCustomer && (
-          <div style={{ width: 380 }} className="card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', borderBottom: '1px solid #f0f2f5', paddingBottom: 12 }}>
-              <div>
-                <h3 style={{ margin: 0 }}>{selectedCustomer.name}</h3>
-                <div style={{ fontSize: 12, color: '#6b7280', marginTop: 2 }}>
-                  Member since {new Date(selectedCustomer.created_at).toLocaleDateString()}
-                </div>
-              </div>
-              <button
-                className="btn secondary"
-                style={{ padding: '2px 8px', fontSize: 12 }}
-                onClick={() => setSelectedCustomer(null)}
-              >
-                ✕ Close
-              </button>
-            </div>
-
-            {/* Profile Overview */}
-            <div style={{ padding: '12px 0', borderBottom: '1px solid #f0f2f5', fontSize: 13 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
-                <span style={{ color: '#6b7280' }}>Customer Type:</span>
-                <span style={{ fontWeight: 600, color: selectedCustomer.customer_type === 'wholesale' ? '#7c3aed' : '#2563eb' }}>
-                  {selectedCustomer.customer_type === 'wholesale' ? '📦 Wholesale Customer' : '🛍️ Retail Customer'}
-                </span>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
-                <span style={{ color: '#6b7280' }}>Phone:</span>
-                <strong>{selectedCustomer.phone || '—'}</strong>
-              </div>
-              {selectedCustomer.email && (
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
-                  <span style={{ color: '#6b7280' }}>Email:</span>
-                  <span>{selectedCustomer.email}</span>
-                </div>
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Customer</th>
+                <th>Phone</th>
+                <th className="text-right">Orders</th>
+                <th className="text-right">Total Spent</th>
+                <th>Last Purchase</th>
+                <th>Status</th>
+                <th className="text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {loading && <tr><td colSpan={7} className="empty">Loading customers...</td></tr>}
+              {!loading && customers.length === 0 && (
+                <tr><td colSpan={7} className="empty">No customers found. Click <strong>Add Customer</strong> to create one.</td></tr>
               )}
-              {selectedCustomer.address && (
-                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
-                  <span style={{ color: '#6b7280' }}>Address:</span>
-                  <span style={{ textAlign: 'right', maxWidth: '60%' }}>{selectedCustomer.address}</span>
-                </div>
-              )}
-              {selectedCustomer.notes && (
-                <div style={{ marginTop: 6, padding: 8, background: '#f8fafc', borderRadius: 6, fontSize: 12, color: '#475569' }}>
-                  <strong>Notes:</strong> {selectedCustomer.notes}
-                </div>
-              )}
-            </div>
+              {!loading && customers.map(c => (
+                <tr key={c.id} style={{ cursor: 'pointer' }} onClick={() => viewCustomerDetails(c)}>
+                  <td>
+                    <div className="row" style={{ gap: 12 }}>
+                      <span className={`tile sm ${c.customer_type === 'wholesale' ? 'tint-purple' : 'tint-blue'}`}>{initialsOf(c.name)}</span>
+                      <div style={{ minWidth: 0 }}>
+                        <div className="row" style={{ gap: 6 }}>
+                          <span className="cell-title">{c.name}</span>
+                          {c.customer_type === 'wholesale'
+                            ? <span className="badge badge-purple" style={{ fontSize: 11 }}>Wholesale</span>
+                            : <span className="badge badge-info" style={{ fontSize: 11 }}>Retail</span>}
+                        </div>
+                        {c.email && <div className="cell-sub">{c.email}</div>}
+                      </div>
+                    </div>
+                  </td>
+                  <td>{c.phone || <span className="faint">—</span>}</td>
+                  <td className="text-right num" style={{ fontWeight: 600 }}>{c.orders_count || 0}</td>
+                  <td className="text-right num strong text-success">{money(c.total_spent)}</td>
+                  <td className="muted">{c.last_purchase_date ? formatDate(c.last_purchase_date) : <span className="faint">Never</span>}</td>
+                  <td>{c.is_active ? <span className="badge badge-success">Active</span> : <span className="badge badge-danger">Inactive</span>}</td>
+                  <td onClick={e => e.stopPropagation()}>
+                    <div className="actions">
+                      <button type="button" className="icon-btn" onClick={() => viewCustomerDetails(c)} aria-label={`View ${c.name}`} title="View customer profile"><Icon name="eye" size={17} /></button>
+                      <button type="button" className="icon-btn" onClick={() => openEditModal(c)} aria-label={`Edit ${c.name}`} title="Edit customer"><Icon name="edit" size={17} /></button>
+                      <button
+                        type="button"
+                        className={`btn btn-sm ${c.is_active ? 'btn-danger-ghost' : 'btn-ghost text-success'}`}
+                        onClick={() => handleToggleActive(c)}
+                        title={c.is_active ? 'Deactivate Customer' : 'Reactivate Customer'}
+                      >
+                        {c.is_active ? 'Deactivate' : 'Reactivate'}
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
 
-            {/* Customer KPI Cards */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, margin: '14px 0' }}>
-              <div style={{ background: '#f8fafc', padding: 10, borderRadius: 8, textAlign: 'center' }}>
-                <div style={{ fontSize: 11, color: '#6b7280' }}>Total Orders</div>
-                <div style={{ fontSize: 18, fontWeight: 700, marginTop: 2 }}>
-                  {selectedCustomer.orders_count || purchases.length || 0}
-                </div>
+      {/* Customer profile & purchase history (opens on View / row click) */}
+      {selectedCustomer && (
+        <Modal
+          size="lg"
+          title={selectedCustomer.name}
+          icon={<span className={`tile ${selectedCustomer.customer_type === 'wholesale' ? 'tint-purple' : 'tint-blue'}`}>{initialsOf(selectedCustomer.name)}</span>}
+          onClose={() => setSelectedCustomer(null)}
+          footer={<>
+            <button type="button" className="btn btn-secondary left" onClick={() => handleToggleActive(selectedCustomer)}>
+              <Icon name="power" size={16} /> {selectedCustomer.is_active ? 'Deactivate' : 'Reactivate'}
+            </button>
+            <button type="button" className="btn btn-secondary" onClick={() => openEditModal(selectedCustomer)}><Icon name="edit" size={16} /> Edit</button>
+            <button type="button" className="btn btn-primary" onClick={() => setSelectedCustomer(null)}>Close</button>
+          </>}
+        >
+          <div className="row-wrap" style={{ gap: 8 }}>
+            {selectedCustomer.customer_type === 'wholesale'
+              ? <span className="badge badge-purple">Wholesale Customer</span>
+              : <span className="badge badge-info">Retail Customer</span>}
+            {selectedCustomer.is_active ? <span className="badge badge-success">Active</span> : <span className="badge badge-danger">Inactive</span>}
+            <span className="small faint">Member since {formatDate(selectedCustomer.created_at)}</span>
+          </div>
+
+          <div className="split" style={{ gap: 16 }}>
+            <div style={{ flex: '1 1 300px', minWidth: 0 }}>
+              <div className="detail-row"><span>Phone</span><span>{selectedCustomer.phone || '—'}</span></div>
+              {selectedCustomer.email && <div className="detail-row"><span>Email</span><span>{selectedCustomer.email}</span></div>}
+              {selectedCustomer.address && <div className="detail-row"><span>Address</span><span>{selectedCustomer.address}</span></div>}
+              {selectedCustomer.notes && <div className="note-box" style={{ marginTop: 8 }}><strong>Notes:</strong> {selectedCustomer.notes}</div>}
+            </div>
+            <div className="grid-2" style={{ flex: '1 1 260px', alignSelf: 'flex-start' }}>
+              <div className="card card-tight stat-card" style={{ background: 'var(--surface-2)' }}>
+                <span className="stat-label">Total Orders</span>
+                <span className="stat-value sm">{selectedCustomer.orders_count || purchases.length || 0}</span>
               </div>
-              <div style={{ background: '#f8fafc', padding: 10, borderRadius: 8, textAlign: 'center' }}>
-                <div style={{ fontSize: 11, color: '#6b7280' }}>Total Spent</div>
-                <div style={{ fontSize: 18, fontWeight: 700, color: '#15803d', marginTop: 2 }}>
-                  Rs {Number(selectedCustomer.total_spent || 0).toFixed(2)}
-                </div>
+              <div className="card card-tight stat-card" style={{ background: 'var(--surface-2)' }}>
+                <span className="stat-label">Total Spent</span>
+                <span className="stat-value sm text-success">{money(selectedCustomer.total_spent)}</span>
               </div>
             </div>
+          </div>
 
-            {/* Purchase History */}
-            <h4 style={{ margin: '12px 0 8px' }}>📜 Purchase History</h4>
+          <div>
+            <h3 className="card-title" style={{ marginBottom: 8 }}><Icon name="receipt" /> Purchase History</h3>
             <div style={{ maxHeight: 300, overflowY: 'auto' }}>
-              {loadingPurchases && (
-                <div style={{ textAlign: 'center', padding: 16, color: '#6b7280', fontSize: 13 }}>
-                  Loading purchases...
-                </div>
-              )}
-              {!loadingPurchases && purchases.length === 0 && (
-                <div style={{ textAlign: 'center', padding: 16, color: '#9ca3af', fontSize: 13 }}>
-                  No purchases recorded yet.
-                </div>
-              )}
+              {loadingPurchases && <div className="empty-state">Loading purchases...</div>}
+              {!loadingPurchases && purchases.length === 0 && <div className="empty-state">No purchases recorded yet.</div>}
               {!loadingPurchases && purchases.map(p => (
-                <div
+                <button
                   key={p.id}
-                  style={{
-                    padding: '8px 10px',
-                    borderBottom: '1px solid #f1f5f9',
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    borderRadius: 6,
-                    cursor: 'pointer'
-                  }}
-                  className="hover-row"
+                  type="button"
+                  className="list-row clickable"
+                  style={{ width: '100%', border: 0, background: 'transparent', font: 'inherit', color: 'inherit', textAlign: 'left', cursor: 'pointer' }}
                   onClick={() => handleOpenSaleReceipt(p.id)}
-                  title="Click to view full invoice"
+                  title="View the full bill"
                 >
                   <div>
-                    <div style={{ fontWeight: 600, fontSize: 13 }}>Sale #{p.id}</div>
-                    <div style={{ fontSize: 11, color: '#6b7280' }}>
-                      {new Date(p.date).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}
-                    </div>
+                    <div style={{ fontWeight: 600 }}>Sale #{p.id}</div>
+                    <div className="small faint">{formatDateTime(p.date)} · {p.total_items || 0} {p.total_items === 1 ? 'item' : 'items'}</div>
                   </div>
-                  <div style={{ textAlign: 'right' }}>
-                    <div style={{ fontWeight: 700, fontSize: 13, color: '#111827' }}>
-                      Rs {Number(p.total_amount || 0).toFixed(2)}
-                    </div>
-                    <span style={{ fontSize: 11, color: '#2563eb' }}>View receipt 🔍</span>
+                  <div className="text-right">
+                    <div className="num strong">{money(p.total_amount)}</div>
+                    <span className="small text-primary">View bill</span>
                   </div>
-                </div>
+                </button>
               ))}
             </div>
           </div>
-        )}
-      </div>
+        </Modal>
+      )}
 
-      {/* Add / Edit Customer Modal */}
+      {/* Add / Edit Customer (opens only from Add Customer or Edit) */}
       {modalOpen && (
-        <div
-          className="modal-backdrop no-drag"
-          style={{
-            position: 'fixed',
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
-            background: 'rgba(0,0,0,0.5)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 9999,
-            pointerEvents: 'auto'
-          }}
-          onClick={() => setModalOpen(false)}
+        <Modal
+          title={modalMode === 'add' ? 'Add New Customer' : 'Edit Customer'}
+          icon={<span className="modal-icon tint-blue"><Icon name={modalMode === 'add' ? 'userPlus' : 'edit'} /></span>}
+          onClose={() => setModalOpen(false)}
+          onSubmit={handleFormSubmit}
+          footer={<>
+            <button type="button" className="btn btn-secondary" onClick={() => setModalOpen(false)} disabled={saving}>Cancel</button>
+            <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? 'Saving...' : modalMode === 'add' ? 'Save Customer' : 'Update Customer'}</button>
+          </>}
         >
-          <div
-            className="card no-drag"
-            style={{ width: 440, maxWidth: '90%', padding: 24, boxShadow: '0 20px 25px -5px rgba(0,0,0,0.1)', pointerEvents: 'auto' }}
-            onClick={e => e.stopPropagation()}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-              <h3 style={{ margin: 0 }}>
-                {modalMode === 'add' ? '➕ Add New Customer' : '✏️ Edit Customer'}
-              </h3>
-              <button
-                className="btn secondary"
-                style={{ padding: '2px 8px', fontSize: 14 }}
-                onClick={() => setModalOpen(false)}
-              >
-                ✕
-              </button>
-            </div>
-
-            {formError && (
-              <div style={{ background: '#fee2e2', color: '#b91c1c', padding: 8, borderRadius: 6, fontSize: 13, marginBottom: 12 }}>
-                ⚠️ {formError}
-              </div>
-            )}
-
-            <form onSubmit={handleFormSubmit}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <div>
-                  <label style={{ fontSize: 12, fontWeight: 600, color: '#374151', display: 'block', marginBottom: 4 }}>
-                    Customer Name *
-                  </label>
-                  <input
-                    ref={nameInputRef}
-                    className="no-drag"
-                    required
-                    placeholder="e.g. Ali Raza"
-                    value={formData.name}
-                    onChange={e => setFormData({ ...formData, name: e.target.value })}
-                    onFocus={e => e.target.select?.()}
-                    style={{ width: '100%', padding: 8, borderRadius: 6, border: '1px solid #d1d5db' }}
-                  />
-                </div>
-
-                <div>
-                  <label style={{ fontSize: 12, fontWeight: 600, color: '#374151', display: 'block', marginBottom: 4 }}>
-                    Phone Number
-                  </label>
-                  <input
-                    className="no-drag"
-                    placeholder="e.g. 03001234567"
-                    value={formData.phone}
-                    onChange={e => setFormData({ ...formData, phone: e.target.value })}
-                    onFocus={e => e.target.select?.()}
-                    style={{ width: '100%', padding: 8, borderRadius: 6, border: '1px solid #d1d5db' }}
-                  />
-                </div>
-
-                <div>
-                  <label style={{ fontSize: 12, fontWeight: 600, color: '#374151', display: 'block', marginBottom: 4 }}>
-                    Email
-                  </label>
-                  <input
-                    className="no-drag"
-                    type="email"
-                    placeholder="e.g. ali@example.com"
-                    value={formData.email}
-                    onChange={e => setFormData({ ...formData, email: e.target.value })}
-                    onFocus={e => e.target.select?.()}
-                    style={{ width: '100%', padding: 8, borderRadius: 6, border: '1px solid #d1d5db' }}
-                  />
-                </div>
-
-                <div>
-                  <label style={{ fontSize: 12, fontWeight: 600, color: '#374151', display: 'block', marginBottom: 4 }}>
-                    Address
-                  </label>
-                  <input
-                    className="no-drag"
-                    placeholder="e.g. Street 4, Sector G-9"
-                    value={formData.address}
-                    onChange={e => setFormData({ ...formData, address: e.target.value })}
-                    onFocus={e => e.target.select?.()}
-                    style={{ width: '100%', padding: 8, borderRadius: 6, border: '1px solid #d1d5db' }}
-                  />
-                </div>
-
-                <div>
-                  <label style={{ fontSize: 12, fontWeight: 600, color: '#374151', display: 'block', marginBottom: 4 }}>
-                    Customer Type
-                  </label>
-                  <select
-                    className="no-drag"
-                    value={formData.customer_type || 'retail'}
-                    onChange={e => setFormData({ ...formData, customer_type: e.target.value })}
-                    style={{ width: '100%', padding: 8, borderRadius: 6, border: '1px solid #d1d5db', background: '#fff' }}
-                  >
-                    <option value="retail">🛍️ Retail Customer (Default)</option>
-                    <option value="wholesale">📦 Wholesale Customer</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label style={{ fontSize: 12, fontWeight: 600, color: '#374151', display: 'block', marginBottom: 4 }}>
-                    Notes
-                  </label>
-                  <textarea
-                    className="no-drag"
-                    rows={2}
-                    placeholder="e.g. Regular wholesale buyer, prefer WhatsApp bill"
-                    value={formData.notes}
-                    onChange={e => setFormData({ ...formData, notes: e.target.value })}
-                    style={{ width: '100%', padding: 8, borderRadius: 6, border: '1px solid #d1d5db', resize: 'vertical' }}
-                  />
-                </div>
-
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
-                  <button
-                    type="button"
-                    className="btn secondary"
-                    onClick={() => setModalOpen(false)}
-                    disabled={saving}
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="btn"
-                    disabled={saving}
-                  >
-                    {saving ? 'Saving...' : modalMode === 'add' ? 'Save Customer' : 'Update Customer'}
-                  </button>
-                </div>
-              </div>
-            </form>
+          {formError && <div className="alert alert-error"><Icon name="alert" /><div className="grow">{formError}</div></div>}
+          <label className="field">
+            <span className="field-label">Customer Name *</span>
+            <input ref={nameInputRef} className="input no-drag" required placeholder="e.g. Ali Raza" value={formData.name} onChange={e => setFormData({ ...formData, name: e.target.value })} onFocus={e => e.target.select?.()} />
+          </label>
+          <div className="grid-2">
+            <label className="field">
+              <span className="field-label">Phone Number</span>
+              <input className="input no-drag" placeholder="e.g. 03001234567" value={formData.phone} onChange={e => setFormData({ ...formData, phone: e.target.value })} onFocus={e => e.target.select?.()} />
+            </label>
+            <label className="field">
+              <span className="field-label">Customer Type</span>
+              <select className="select no-drag" value={formData.customer_type || 'retail'} onChange={e => setFormData({ ...formData, customer_type: e.target.value })}>
+                <option value="retail">Retail Customer (Default)</option>
+                <option value="wholesale">Wholesale Customer</option>
+              </select>
+            </label>
           </div>
-        </div>
+          <label className="field">
+            <span className="field-label">Email</span>
+            <input className="input no-drag" type="email" placeholder="e.g. ali@example.com" value={formData.email} onChange={e => setFormData({ ...formData, email: e.target.value })} onFocus={e => e.target.select?.()} />
+          </label>
+          <label className="field">
+            <span className="field-label">Address</span>
+            <input className="input no-drag" placeholder="e.g. Street 4, Sector G-9" value={formData.address} onChange={e => setFormData({ ...formData, address: e.target.value })} onFocus={e => e.target.select?.()} />
+          </label>
+          <label className="field">
+            <span className="field-label">Notes</span>
+            <textarea className="textarea no-drag" rows={2} placeholder="e.g. Regular wholesale buyer, prefer WhatsApp bill" value={formData.notes} onChange={e => setFormData({ ...formData, notes: e.target.value })} />
+          </label>
+        </Modal>
       )}
 
-      {/* Inspect Sale Receipt Modal */}
+      {/* A past bill (opens on top of the profile) */}
       {inspectSale && (
-        <div
-          style={{
-            position: 'fixed',
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
-            background: 'rgba(0,0,0,0.5)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 10000
-          }}
-          onClick={() => setInspectSale(null)}
+        <Modal
+          size="sm"
+          title={`Sale #${inspectSale.id}`}
+          icon={<span className="modal-icon tint-blue"><Icon name="receipt" /></span>}
+          onClose={() => setInspectSale(null)}
+          footer={<>
+            <button type="button" className="btn btn-secondary" onClick={() => setInspectSale(null)}>Close</button>
+            <button type="button" className="btn btn-primary" onClick={() => printSaleReceipt(inspectSale)}><Icon name="printer" size={16} /> Print Receipt</button>
+          </>}
         >
-          <div
-            className="card"
-            style={{ width: 420, maxWidth: '90%', maxHeight: '85vh', overflowY: 'auto', padding: 20 }}
-            onClick={e => e.stopPropagation()}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #eee', paddingBottom: 8 }}>
-              <h3 style={{ margin: 0 }}>🧾 Sale #{inspectSale.id}</h3>
-              <button
-                className="btn secondary"
-                style={{ padding: '2px 8px' }}
-                onClick={() => setInspectSale(null)}
-              >
-                ✕
-              </button>
-            </div>
-
-            <div style={{ fontSize: 13, margin: '12px 0', color: '#4b5563' }}>
-              <div><strong>Customer:</strong> {inspectSale.customer_name || 'Walk-in Customer'}</div>
-              {inspectSale.customer_phone && <div><strong>Phone:</strong> {inspectSale.customer_phone}</div>}
-              <div><strong>Pricing:</strong> {inspectSale.pricing_tier === 'wholesale' ? '📦 Wholesale' : '🛍️ Retail'}</div>
-              <div><strong>Date:</strong> {new Date(inspectSale.date).toLocaleString()}</div>
-            </div>
-
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, margin: '12px 0' }}>
-              <thead>
-                <tr style={{ borderBottom: '1px solid #e5e7eb', textAlign: 'left' }}>
-                  <th style={{ padding: '6px 0' }}>Item</th>
-                  <th style={{ textAlign: 'center' }}>Qty</th>
-                  <th style={{ textAlign: 'right' }}>Price</th>
-                  <th style={{ textAlign: 'right' }}>Total</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(inspectSale.items || []).map(item => (
-                  <tr key={item.id} style={{ borderBottom: '1px solid #f3f4f6' }}>
-                    <td style={{ padding: '6px 0' }}>
-                      <div style={{ fontWeight: 600 }}>{item.product_name}</div>
-                      {item.product_sku && <div style={{ fontSize: 11, color: '#9ca3af' }}>{item.product_sku}</div>}
-                    </td>
-                    <td style={{ textAlign: 'center' }}>{item.quantity}</td>
-                    <td style={{ textAlign: 'right' }}>Rs {Number(item.unit_price).toFixed(2)}</td>
-                    <td style={{ textAlign: 'right', fontWeight: 600 }}>
-                      Rs {(item.quantity * item.unit_price).toFixed(2)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-
-            <div style={{ borderTop: '2px solid #111827', paddingTop: 8, display: 'flex', justifyContent: 'space-between', fontSize: 16, fontWeight: 700 }}>
-              <span>Total:</span>
-              <span>Rs {Number(inspectSale.total_amount || 0).toFixed(2)}</span>
-            </div>
-
-            <div style={{ marginTop: 16, display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-              <button
-                className="btn secondary"
-                onClick={() => setInspectSale(null)}
-              >
-                Close
-              </button>
-              <button
-                className="btn"
-                onClick={() => printSaleReceipt(inspectSale)}
-              >
-                🖨️ Print Receipt
-              </button>
-            </div>
+          <div>
+            <div className="detail-row"><span>Customer</span><span>{inspectSale.customer_name || 'Walk-in Customer'}</span></div>
+            {inspectSale.customer_phone && <div className="detail-row"><span>Phone</span><span>{inspectSale.customer_phone}</span></div>}
+            <div className="detail-row"><span>Pricing</span><span>{inspectSale.pricing_tier === 'wholesale' ? 'Wholesale' : 'Retail'}</span></div>
+            <div className="detail-row"><span>Date</span><span>{formatDateTime(inspectSale.date)}</span></div>
           </div>
-        </div>
+          <table className="table compact">
+            <thead><tr><th>Item</th><th className="text-center">Qty</th><th className="text-right">Price</th><th className="text-right">Total</th></tr></thead>
+            <tbody>
+              {(inspectSale.items || []).map(item => (
+                <tr key={item.id}>
+                  <td><div style={{ fontWeight: 600 }}>{item.product_name}</div>{item.product_sku && <div className="cell-sub">{item.product_sku}</div>}</td>
+                  <td className="text-center num">{item.quantity}</td>
+                  <td className="text-right num">{money(item.unit_price)}</td>
+                  <td className="text-right num strong">{money(item.quantity * item.unit_price)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div className="row between" style={{ borderTop: '2px solid var(--text)', paddingTop: 10, fontSize: 16, fontWeight: 700 }}>
+            <span>Total</span><span className="num">{money(inspectSale.total_amount)}</span>
+          </div>
+        </Modal>
       )}
+
+      {confirmDialog}
     </div>
   );
 }
-

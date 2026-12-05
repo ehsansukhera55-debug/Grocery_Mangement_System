@@ -7,6 +7,7 @@
 //
 // The header and footer come from the shop's own details (Settings), not from Cartly.
 import { getStoreProfile } from '../config/store';
+import { formatAmount, formatDateTime } from './format';
 
 // Names typed by users go into HTML, so characters like < and & must be escaped
 // or they break the printed receipt.
@@ -16,7 +17,7 @@ export function escapeHtml(value) {
   ));
 }
 
-const money = n => Number(n || 0).toFixed(2);
+const money = formatAmount; // "1,450.00" — callers add the "Rs "
 const itemName = item => item.product_name || item.name || 'Product';
 const lineTotal = item => (Number(item.quantity) || 0) * (Number(item.unit_price) || 0);
 const tierLabel = bill => (bill.pricing_tier === 'wholesale' ? 'Wholesale' : 'Retail');
@@ -54,7 +55,7 @@ function receiptHtml(bill, shop) {
   <div><strong>Customer:</strong> ${escapeHtml(bill.customer_name || 'Walk-in Customer')}</div>
   ${bill.customer_phone ? `<div><strong>Phone:</strong> ${escapeHtml(bill.customer_phone)}</div>` : ''}
   <div><strong>Pricing:</strong> ${tierLabel(bill)}</div>
-  <div><strong>Date:</strong> ${escapeHtml(new Date(bill.date || Date.now()).toLocaleString())}</div>
+  <div><strong>Date:</strong> ${escapeHtml(formatDateTime(bill.date || new Date()))}</div>
   <hr>
   <table>${rows}
   </table>
@@ -93,7 +94,7 @@ export function receiptText(bill) {
     shop.phone,
     divider,
     bill.id ? `Bill #: #${bill.id}` : '',
-    `Date: ${new Date(bill.date || Date.now()).toLocaleString()}`,
+    `Date: ${formatDateTime(bill.date || new Date())}`,
     `Customer: ${bill.customer_name || 'Walk-in Customer'}`,
     bill.customer_phone ? `Phone: ${bill.customer_phone}` : '',
     `Pricing: ${tierLabel(bill)}`,

@@ -1,17 +1,14 @@
 // src/components/Dashboard.jsx
 import React, { useEffect, useState } from 'react';
+import { localDateString } from '../utils/date';
+import { APP_NAME, useStoreProfile } from '../config/store';
 
 export default function Dashboard({ onNavigate }) {
+  const shop = useStoreProfile();
   // Period filter: 'today' | 'week' | 'month' | 'custom'
   const [period, setPeriod] = useState('today');
-  const [customStart, setCustomStart] = useState(() => {
-    const d = new Date();
-    return d.toISOString().split('T')[0];
-  });
-  const [customEnd, setCustomEnd] = useState(() => {
-    const d = new Date();
-    return d.toISOString().split('T')[0];
-  });
+  const [customStart, setCustomStart] = useState(() => localDateString());
+  const [customEnd, setCustomEnd] = useState(() => localDateString());
 
   const [stats, setStats] = useState({
     // Period metrics
@@ -27,7 +24,10 @@ export default function Dashboard({ onNavigate }) {
     totalTransactions: 0,
     totalProducts: 0,
     totalCustomers: 0,
-    totalSuppliers: 0
+    totalSuppliers: 0,
+
+    // When "Clear Dashboard Figures" was last used (null = never)
+    dashboardResetAt: null
   });
 
   const [loading, setLoading] = useState(true);
@@ -86,7 +86,8 @@ export default function Dashboard({ onNavigate }) {
           totalTransactions: data.totalTransactions || 0,
           totalProducts: data.totalProducts || 0,
           totalCustomers: data.totalCustomers || 0,
-          totalSuppliers: data.totalSuppliers || 0
+          totalSuppliers: data.totalSuppliers || 0,
+          dashboardResetAt: data.dashboardResetAt || null
         });
       } else if (window.api?.getStats) {
         const s = await window.api.getStats();
@@ -118,15 +119,19 @@ export default function Dashboard({ onNavigate }) {
     loadDashboard('custom', customStart, customEnd);
   }
 
+  // Restarts the Dashboard's sales figures from zero. Nothing is deleted: bills stay in
+  // Sales History and customer records, and stock is not changed.
   async function handleClearSales() {
     const confirmed = window.confirm(
-      'Are you sure you want to clear all sales records?\nThis will permanently delete all completed sales and items from the database.'
+      'Clear the Dashboard figures?\n\n' +
+      'Sales, profit and transaction totals will start again from zero.\n' +
+      'Past bills stay in Sales History and customer records, and stock is not changed.'
     );
     if (!confirmed) return;
 
     try {
       setLoadingClear(true);
-      await window.api.clearSales();
+      await window.api.resetDashboard();
       await loadDashboard(period);
 
       setTimeout(() => {
@@ -134,8 +139,8 @@ export default function Dashboard({ onNavigate }) {
         document.activeElement?.blur?.();
       }, 100);
     } catch (err) {
-      console.error('Failed to clear sales', err);
-      alert('Error clearing sales: ' + (err.message || 'Unknown error'));
+      console.error('Failed to clear dashboard figures', err);
+      alert('Error clearing dashboard figures: ' + (err.message || 'Unknown error'));
     } finally {
       setLoadingClear(false);
     }
@@ -154,6 +159,11 @@ export default function Dashboard({ onNavigate }) {
     period === 'today' ? "Today's Sales" : 'Period Sales';
   const periodProfitTitle =
     period === 'today' ? "Today's Profit" : 'Period Profit';
+
+  // After "Clear Dashboard Figures", sales figures count from that moment instead of all-time
+  const clearedAtLabel = stats.dashboardResetAt
+    ? new Date(stats.dashboardResetAt).toLocaleString()
+    : null;
 
   return (
     <div style={{ padding: 20, maxWidth: 1200, margin: '0 auto' }}>
@@ -259,6 +269,35 @@ export default function Dashboard({ onNavigate }) {
           </button>
         </div>
       </div>
+
+      {/* First run: ask the shop to enter the details printed on receipts */}
+      {shop.loaded && !shop.name && (
+        <div
+          style={{
+            background: '#eff6ff',
+            border: '1px solid #bfdbfe',
+            color: '#1e3a8a',
+            padding: '12px 16px',
+            borderRadius: 8,
+            marginBottom: 16,
+            fontSize: 13,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            flexWrap: 'wrap'
+          }}
+        >
+          <div>
+            <strong>Welcome to {APP_NAME}!</strong> Add your shop name and phone number so they appear on your receipts.
+          </div>
+          {onNavigate && (
+            <button className="btn" style={{ padding: '6px 14px', fontSize: 12 }} onClick={() => onNavigate('settings')}>
+              ⚙️ Set Up Shop Details
+            </button>
+          )}
+        </div>
+      )}
 
       {errorMsg && (
         <div
@@ -459,10 +498,12 @@ export default function Dashboard({ onNavigate }) {
       <div style={{ marginBottom: 28 }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
           <h3 style={{ margin: 0, fontSize: 16, color: '#1f2937', display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span>🏛️</span> All-Time Store Overview
+            <span>🏛️</span> {clearedAtLabel ? 'Store Overview Since Last Cleared' : 'All-Time Store Overview'}
           </h3>
           <span style={{ fontSize: 12, color: '#6b7280' }}>
-            Cumulative lifetime metrics (unaffected by date filter)
+            {clearedAtLabel
+              ? `Sales figures since ${clearedAtLabel} (unaffected by date filter)`
+              : 'Cumulative lifetime metrics (unaffected by date filter)'}
           </span>
         </div>
 
@@ -476,7 +517,7 @@ export default function Dashboard({ onNavigate }) {
               {loading ? '...' : `Rs ${Number(stats.totalSales || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
             </div>
             <div style={{ fontSize: 11, color: '#6b7280', marginTop: 4 }}>
-              All-time completed store revenue
+              {clearedAtLabel ? 'Completed store revenue since last cleared' : 'All-time completed store revenue'}
             </div>
           </div>
 
@@ -496,7 +537,7 @@ export default function Dashboard({ onNavigate }) {
               {loading ? '...' : `Rs ${Number(stats.totalProfit || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
             </div>
             <div style={{ fontSize: 11, color: '#6b7280', marginTop: 4 }}>
-              All-time gross store profit
+              {clearedAtLabel ? 'Gross store profit since last cleared' : 'All-time gross store profit'}
             </div>
           </div>
 
@@ -509,7 +550,7 @@ export default function Dashboard({ onNavigate }) {
               {loading ? '...' : stats.totalTransactions}
             </div>
             <div style={{ fontSize: 11, color: '#6b7280', marginTop: 4 }}>
-              Total completed sales receipts
+              {clearedAtLabel ? 'Completed sales receipts since last cleared' : 'Total completed sales receipts'}
             </div>
           </div>
 
@@ -604,8 +645,14 @@ export default function Dashboard({ onNavigate }) {
             Store Data Administration
           </div>
           <div style={{ fontSize: 12, color: '#6b7280', marginTop: 2 }}>
-            Reset all completed sales records and transaction history from the database.
+            Start the Dashboard's sales, profit and transaction figures again from zero.
+            Bills in Sales History, customer records and stock are kept as they are.
           </div>
+          {clearedAtLabel && (
+            <div style={{ fontSize: 12, color: '#92400e', marginTop: 4 }}>
+              Last cleared: {clearedAtLabel}
+            </div>
+          )}
         </div>
 
         <button
@@ -613,7 +660,7 @@ export default function Dashboard({ onNavigate }) {
           onClick={handleClearSales}
           disabled={loadingClear}
           style={{
-            background: '#ef4444',
+            background: '#d97706',
             color: '#fff',
             border: 'none',
             padding: '8px 14px',
@@ -625,8 +672,8 @@ export default function Dashboard({ onNavigate }) {
             gap: 6
           }}
         >
-          <span>🗑️</span>
-          {loadingClear ? 'Clearing Records...' : 'Clear All Sales'}
+          <span>🧹</span>
+          {loadingClear ? 'Clearing...' : 'Clear Dashboard Figures'}
         </button>
       </div>
     </div>

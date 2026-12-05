@@ -1,5 +1,7 @@
 // src/components/SalesPanel.jsx
 import React, { useEffect, useRef, useState } from 'react';
+import Toast, { useToast } from './Toast';
+import { printReceipt } from '../utils/receipt';
 
 export default function SalesPanel({ isActiveView = true }) {
   const [products, setProducts] = useState([]);
@@ -21,6 +23,9 @@ export default function SalesPanel({ isActiveView = true }) {
 
   // Cancel sale confirmation modal state
   const [cancelModal, setCancelModal] = useState({ show: false, sessionId: null });
+
+  // "Not enough stock" confirmation: lines = [{ name, inStock, inCart }], print = Complete & Print was used
+  const [stockWarning, setStockWarning] = useState({ show: false, lines: [], print: false });
 
   // Active session and derived state
   const activeSession = sessions.find(s => s.id === activeSessionId) || sessions[0];
@@ -188,32 +193,13 @@ export default function SalesPanel({ isActiveView = true }) {
   const [savingNewCustomer, setSavingNewCustomer] = useState(false);
 
   // Toast notification state
-  const [toast, setToast] = useState({
-    show: false,
-    message: '',
-    type: 'success'
-  });
+  const [toast, showToast] = useToast();
 
   const scanInputRef = useRef(null);
   const scanTimeoutRef = useRef(null);
   const lastScanTimeRef = useRef(0);
   const dropdownRef = useRef(null);
 
-  function showToast(message, type = 'success') {
-    setToast({
-      show: true,
-      message,
-      type
-    });
-
-    setTimeout(() => {
-      setToast({
-        show: false,
-        message: '',
-        type: 'success'
-      });
-    }, 3000);
-  }
 
   const quickCustNameInputRef = useRef(null);
 
@@ -339,125 +325,76 @@ export default function SalesPanel({ isActiveView = true }) {
   }
 
   function updateQuantity(product_id, valueStr) {
-    const n = parseInt(valueStr || '0');
-    setCart(prev => prev.map(c => c.product_id === product_id ? { ...c, quantity: isNaN(n) ? 0 : n } : c));
+    // An empty box while typing is kept as 0 (blocked at checkout); negatives and decimals are not allowed
+    const n = parseInt(valueStr, 10);
+    const qty = isNaN(n) || n < 0 ? 0 : n;
+    setCart(prev => prev.map(c => c.product_id === product_id ? { ...c, quantity: qty } : c));
+  }
+
+  function stockFor(product_id) {
+    const p = products.find(x => x.id === product_id);
+    return p ? Number(p.stock_qty) : null;
   }
 
   function total() {
     return cart.reduce((s, i) => s + (i.unit_price * i.quantity), 0);
   }
 
+  // Prints the current cart before it is saved (no bill number yet)
   function printBill() {
-    const billWindow = window.open('', '', 'width=400,height=700');
-
-    billWindow.document.write(`
-      <html>
-      <head>
-        <title>Nirala Store Bill</title>
-        <style>
-          body{
-            font-family: Arial, sans-serif;
-            padding:15px;
-            font-size:14px;
-          }
-
-          .center{
-            text-align:center;
-          }
-
-          hr{
-            border:none;
-            border-top:1px dashed #000;
-            margin:8px 0;
-          }
-
-          table{
-            width:100%;
-            border-collapse:collapse;
-          }
-
-          td{
-            padding:4px 0;
-          }
-
-          .total{
-            font-size:18px;
-            font-weight:bold;
-          }
-        </style>
-      </head>
-      <body>
-
-        <div class="center">
-          <h2>Nirala Store</h2>
-          <div>0321-4874815</div>
-          <div>Call & WhatsApp</div>
-        </div>
-
-        <hr>
-
-        <div>
-          Customer: ${selectedCustomer ? selectedCustomer.name : 'Walk-in Customer'}
-        </div>
-        ${selectedCustomer && selectedCustomer.phone ? `<div>Phone: ${selectedCustomer.phone}</div>` : ''}
-        <div>
-          Pricing: ${activeSession?.pricingTier === 'wholesale' ? 'Wholesale' : 'Retail'}
-        </div>
-        <div>
-          Date: ${new Date().toLocaleString()}
-        </div>
-
-        <hr>
-
-        <table>
-          ${cart.map(item => `
-            <tr>
-              <td>${item.name} x ${item.quantity}</td>
-              <td style="text-align:right">
-                Rs ${(item.quantity * item.unit_price).toFixed(2)}
-              </td>
-            </tr>
-          `).join('')}
-        </table>
-
-        <hr>
-
-        <div class="total">
-          Total: Rs ${total().toFixed(2)}
-        </div>
-
-        <hr>
-
-        <div class="center">
-          Thank You For Shopping!
-        </div>
-
-      </body>
-      </html>
-    `);
-
-    billWindow.document.close();
-    billWindow.focus();
-    billWindow.print();
-    billWindow.close();
+    const ok = printReceipt({
+      date: new Date().toISOString(),
+      customer_name: selectedCustomer ? selectedCustomer.name : 'Walk-in Customer',
+      customer_phone: selectedCustomer?.phone,
+      pricing_tier: activeSession?.pricingTier,
+      total_amount: total(),
+      items: cart
+    });
+    if (!ok) showToast('Could not open the print window', 'error');
   }
 
-  async function submitSale() {
+  // print: also print the saved sale (with its bill number) afterwards.
+  // allowOversell: the cashier already confirmed selling more than is in stock.
+  async function submitSale({ print = false, allowOversell = false } = {}) {
     if (!cart.length) {
       restoreFocusToScan();
       showToast('Cart is empty', 'warning');
       return;
     }
 
+    const zeroLine = cart.find(i => !(Number(i.quantity) > 0));
+    if (zeroLine) {
+      showToast(`Enter a quantity for "${zeroLine.name}" or remove it from the cart`, 'warning');
+      restoreFocusToScan();
+      return;
+    }
+
+    if (!allowOversell) {
+      const latest = await fetchProducts(); // check against the latest stock, not the list loaded earlier
+      const short = cart
+        .map(i => {
+          const p = latest.find(x => x.id === i.product_id);
+          return p && i.quantity > Number(p.stock_qty)
+            ? { name: i.name, inStock: Number(p.stock_qty), inCart: i.quantity }
+            : null;
+        })
+        .filter(Boolean);
+      if (short.length > 0) {
+        setStockWarning({ show: true, lines: short, print });
+        return;
+      }
+    }
+
     const sale = {
       customer_id: selectedCustomer ? selectedCustomer.id : null,
       customer_name: selectedCustomer ? selectedCustomer.name : 'Walk-in Customer',
       date: new Date().toISOString(),
-      total_amount: Number(total() || 0),
       pricing_tier: activeSession?.pricingTier || 'retail',
+      allow_oversell: allowOversell,
+      // The total is calculated by the backend from these lines
       items: cart.map(i => ({
         product_id: i.product_id,
-        quantity: Number(i.quantity || 0),
+        quantity: Number(i.quantity),
         unit_price: Number(i.unit_price || 0)
       }))
     };
@@ -467,12 +404,15 @@ export default function SalesPanel({ isActiveView = true }) {
 
       // Remove completed sale session and switch to next available (or create a fresh one)
       closeSession(activeSessionId);
-
-      // refresh products and stats (best-effort)
       fetchProducts();
-      try { await window.api.stats.get(); } catch (_) {}
-
       showToast(`Sale #${saleId} saved successfully`, 'success');
+
+      if (print) {
+        const details = await window.api.sales.getDetails(saleId);
+        if (!details || !printReceipt(details)) {
+          showToast(`Sale #${saleId} saved, but the receipt could not be printed. Reprint it from Sales History.`, 'warning');
+        }
+      }
       restoreFocusToScan(60);
 
     } catch (err) {
@@ -580,31 +520,68 @@ export default function SalesPanel({ isActiveView = true }) {
 
   return (
     <>
-      {toast.show && (
+      <Toast toast={toast} />
+
+      {/* Not Enough Stock Confirmation Modal */}
+      {stockWarning.show && (
         <div
           style={{
             position: 'fixed',
-            top: '20px',
-            right: '20px',
-            background:
-              toast.type === 'success'
-                ? '#22c55e'
-                : toast.type === 'warning'
-                ? '#f59e0b'
-                : '#ef4444',
-            color: '#fff',
-            padding: '12px 20px',
-            borderRadius: '8px',
-            fontWeight: '600',
-            zIndex: 9999,
-            boxShadow: '0 4px 12px rgba(0,0,0,0.2)',
-            minWidth: '220px'
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            background: 'rgba(0,0,0,0.5)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 10001
           }}
+          onClick={() => { setStockWarning({ show: false, lines: [], print: false }); restoreFocusToScan(50); }}
         >
-          {toast.type === 'success' && '✅ '}
-          {toast.type === 'warning' && '⚠️ '}
-          {toast.type === 'error' && '❌ '}
-          {toast.message}
+          <div
+            className="card"
+            style={{ width: 460, maxWidth: '90%', padding: 24, boxShadow: '0 20px 25px -5px rgba(0,0,0,0.1)' }}
+            onClick={e => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
+              <span style={{ fontSize: 24 }}>📦</span>
+              <h3 style={{ margin: 0, color: '#b45309' }}>Not Enough Stock</h3>
+            </div>
+            <p style={{ fontSize: 14, color: '#374151', lineHeight: 1.5, margin: '0 0 10px' }}>
+              The system shows less stock than this sale needs:
+            </p>
+            <ul style={{ fontSize: 14, color: '#111827', margin: '0 0 12px', paddingLeft: 20, lineHeight: 1.6 }}>
+              {stockWarning.lines.map(l => (
+                <li key={l.name}>
+                  <strong>{l.name}</strong>: {l.inStock} in stock, {l.inCart} in cart
+                </li>
+              ))}
+            </ul>
+            <p style={{ fontSize: 13, color: '#6b7280', lineHeight: 1.5, margin: '0 0 20px' }}>
+              If the items are physically here, the stock count is probably out of date. You can still complete
+              the sale; the stock will go below zero until you correct it in Products or record a purchase.
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button
+                className="btn secondary"
+                onClick={() => { setStockWarning({ show: false, lines: [], print: false }); restoreFocusToScan(50); }}
+              >
+                Go Back
+              </button>
+              <button
+                className="btn"
+                style={{ background: '#d97706' }}
+                onClick={() => {
+                  const print = stockWarning.print;
+                  setStockWarning({ show: false, lines: [], print: false });
+                  submitSale({ print, allowOversell: true });
+                }}
+              >
+                Sell Anyway
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -793,7 +770,7 @@ export default function SalesPanel({ isActiveView = true }) {
             value={query}
             onChange={handleScanChange}
             onKeyDown={handleScanKeyDown}
-            disabled={!isActiveView || addCustomerModalOpen || cancelModal.show}
+            disabled={!isActiveView || addCustomerModalOpen || cancelModal.show || stockWarning.show}
             tabIndex={!isActiveView ? -1 : 0}
             style={{ width: '100%', padding: 8, marginBottom: 8, borderRadius: 6, border: '1px solid #ddd' }}
           />
@@ -1071,15 +1048,30 @@ export default function SalesPanel({ isActiveView = true }) {
                 <div style={{ flex: 1 }}>
                   <div style={{ fontWeight: 600 }}>{item.name}</div>
                   <div style={{ fontSize: 12, color: '#6b7280' }}>Rs {Number(item.unit_price).toFixed(2)}</div>
+                  {(() => {
+                    const inStock = stockFor(item.product_id);
+                    return inStock !== null && item.quantity > inStock ? (
+                      <div style={{ fontSize: 11, color: '#b45309', fontWeight: 600 }}>
+                        ⚠️ Only {inStock} in stock
+                      </div>
+                    ) : null;
+                  })()}
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <input
                     type="number"
-                    min="0"
+                    min="1"
+                    step="1"
                     value={String(item.quantity)}
                     onChange={e => updateQuantity(item.product_id, e.target.value)}
-                    style={{ width: 64, padding: 6, borderRadius: 6, border: '1px solid #ddd' }}
+                    title={item.quantity > 0 ? '' : 'Enter a quantity or remove this item'}
+                    style={{
+                      width: 64,
+                      padding: 6,
+                      borderRadius: 6,
+                      border: item.quantity > 0 ? '1px solid #ddd' : '2px solid #ef4444'
+                    }}
                   />
                   <div style={{ width: 100, textAlign: 'right', fontWeight: 700 }}>Rs {(item.unit_price * item.quantity).toFixed(2)}</div>
                   <button className="btn secondary" onClick={() => removeFromCart(item.product_id)} style={{ marginLeft: 8 }}>Remove</button>
@@ -1097,8 +1089,25 @@ export default function SalesPanel({ isActiveView = true }) {
 
           <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div style={{ display: 'flex', gap: 8 }}>
-              <button className="btn" style={{ flex: 1 }} onClick={submitSale}>Complete Sale</button>
-              <button className="btn secondary" onClick={printBill}>Print Bill</button>
+              <button className="btn" style={{ flex: 1 }} onClick={() => submitSale()}>Complete Sale</button>
+              <button
+                className="btn"
+                style={{ background: '#15803d' }}
+                onClick={() => submitSale({ print: true })}
+                title="Save the sale, then print its receipt with the bill number"
+              >
+                Complete &amp; Print
+              </button>
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                className="btn secondary"
+                style={{ flex: 1 }}
+                onClick={printBill}
+                title="Print the current cart before saving (no bill number yet)"
+              >
+                Print Draft Bill
+              </button>
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
               <button

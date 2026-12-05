@@ -1,5 +1,9 @@
 // src/components/SalesHistory.jsx
 import React, { useEffect, useState, useMemo } from 'react';
+import Toast, { useToast } from './Toast';
+import { printReceipt, receiptText } from '../utils/receipt';
+import { localDateString } from '../utils/date';
+import { useStoreProfile } from '../config/store';
 
 export default function SalesHistory({ onNavigate }) {
   const [sales, setSales] = useState([]);
@@ -8,22 +12,17 @@ export default function SalesHistory({ onNavigate }) {
   // Search & Filter state
   const [searchQuery, setSearchQuery] = useState('');
   const [dateFilter, setDateFilter] = useState('all'); // 'all', 'today', 'yesterday', 'week', 'month', 'custom'
-  const [customStart, setCustomStart] = useState(() => new Date().toISOString().split('T')[0]);
-  const [customEnd, setCustomEnd] = useState(() => new Date().toISOString().split('T')[0]);
+  const [customStart, setCustomStart] = useState(() => localDateString());
+  const [customEnd, setCustomEnd] = useState(() => localDateString());
 
   // Inspect Bill Modal state
   const [inspectSale, setInspectSale] = useState(null);
   const [loadingDetails, setLoadingDetails] = useState(false);
 
   // Toast notification state
-  const [toast, setToast] = useState({ show: false, message: '', type: 'success' });
+  const [toast, showToast] = useToast();
+  const shop = useStoreProfile();
 
-  function showToast(message, type = 'success') {
-    setToast({ show: true, message, type });
-    setTimeout(() => {
-      setToast({ show: false, message: '', type: 'success' });
-    }, 3000);
-  }
 
   // Calculate start & end ISO strings based on dateFilter
   const dateRange = useMemo(() => {
@@ -112,36 +111,9 @@ export default function SalesHistory({ onNavigate }) {
     }
   }
 
-  // Format Bill as Text for WhatsApp / SMS copying
-  function getBillAsText(s) {
-    if (!s) return '';
-    const dateFormatted = new Date(s.date).toLocaleString();
-    const divider = '--------------------------------';
-    const itemsList = (s.items || []).map(item => {
-      const lineTotal = ((item.quantity || 0) * (item.unit_price || 0)).toFixed(2);
-      return `${item.product_name} x ${item.quantity} = Rs ${lineTotal}`;
-    }).join('\n');
-
-    return [
-      '🧾 *NIRALA STORE*',
-      '0321-4874815 (Call & WhatsApp)',
-      divider,
-      `Bill #: #${s.id}`,
-      `Date: ${dateFormatted}`,
-      `Customer: ${s.customer_name || 'Walk-in Customer'}`,
-      s.customer_phone ? `Phone: ${s.customer_phone}` : '',
-      `Pricing: ${s.pricing_tier === 'wholesale' ? 'Wholesale' : 'Retail'}`,
-      divider,
-      itemsList,
-      divider,
-      `*TOTAL: Rs ${Number(s.total_amount || 0).toFixed(2)}*`,
-      divider,
-      'Thank you for shopping at Nirala Store!'
-    ].filter(Boolean).join('\n');
-  }
-
+  // Copy the bill as plain text for WhatsApp / SMS
   function handleCopyText(s) {
-    const text = getBillAsText(s);
+    const text = receiptText(s);
     if (!text) return;
     navigator.clipboard.writeText(text).then(() => {
       showToast('Bill copied to clipboard! Ready to paste into WhatsApp/SMS.', 'success');
@@ -151,83 +123,12 @@ export default function SalesHistory({ onNavigate }) {
     });
   }
 
-  // Thermal / Paper Bill Printing (exact format matching SalesPanel)
+  // Thermal / paper receipt (shared layout in src/utils/receipt.js)
   function handlePrintBill(s) {
     if (!s) return;
-    const billWindow = window.open('', '', 'width=400,height=700');
-    if (!billWindow) {
+    if (!printReceipt(s)) {
       showToast('Popup blocked by browser/system. Please allow popups.', 'error');
-      return;
     }
-
-    const items = s.items || [];
-    const customerName = s.customer_name || 'Walk-in Customer';
-    const dateFormatted = new Date(s.date).toLocaleString();
-
-    billWindow.document.write(`
-      <html>
-      <head>
-        <title>Nirala Store - Bill #${s.id}</title>
-        <style>
-          body {
-            font-family: Arial, sans-serif;
-            padding: 15px;
-            font-size: 14px;
-            color: #000;
-          }
-          .center { text-align: center; }
-          hr {
-            border: none;
-            border-top: 1px dashed #000;
-            margin: 8px 0;
-          }
-          table { width: 100%; border-collapse: collapse; }
-          td { padding: 4px 0; }
-          .total {
-            font-size: 18px;
-            font-weight: bold;
-          }
-        </style>
-      </head>
-      <body>
-        <div class="center">
-          <h2 style="margin: 0 0 4px 0;">Nirala Store</h2>
-          <div>0321-4874815</div>
-          <div>Call & WhatsApp</div>
-        </div>
-        <hr>
-        <div><strong>Bill #:</strong> #${s.id}</div>
-        <div><strong>Customer:</strong> ${customerName}</div>
-        ${s.customer_phone ? `<div><strong>Phone:</strong> ${s.customer_phone}</div>` : ''}
-        <div><strong>Pricing:</strong> ${s.pricing_tier === 'wholesale' ? 'Wholesale' : 'Retail'}</div>
-        <div><strong>Date:</strong> ${dateFormatted}</div>
-        <hr>
-        <table>
-          ${items.map(item => `
-            <tr>
-              <td>${item.product_name || 'Product'} x ${item.quantity}</td>
-              <td style="text-align: right;">
-                Rs ${((item.quantity || 0) * (item.unit_price || 0)).toFixed(2)}
-              </td>
-            </tr>
-          `).join('')}
-        </table>
-        <hr>
-        <div class="total">
-          Total: Rs ${Number(s.total_amount || 0).toFixed(2)}
-        </div>
-        <hr>
-        <div class="center" style="margin-top: 10px;">
-          Thank You For Shopping!
-        </div>
-      </body>
-      </html>
-    `);
-
-    billWindow.document.close();
-    billWindow.focus();
-    billWindow.print();
-    billWindow.close();
   }
 
   // Quick helper to directly print from table row
@@ -248,33 +149,7 @@ export default function SalesHistory({ onNavigate }) {
   return (
     <div style={{ padding: 20, maxWidth: 1200, margin: '0 auto' }}>
       {/* Toast Notification */}
-      {toast.show && (
-        <div
-          style={{
-            position: 'fixed',
-            top: '20px',
-            right: '20px',
-            background:
-              toast.type === 'success'
-                ? '#22c55e'
-                : toast.type === 'warning'
-                ? '#f59e0b'
-                : '#ef4444',
-            color: '#fff',
-            padding: '12px 20px',
-            borderRadius: '8px',
-            fontWeight: '600',
-            zIndex: 10001,
-            boxShadow: '0 4px 12px rgba(0,0,0,0.2)',
-            minWidth: '220px'
-          }}
-        >
-          {toast.type === 'success' && '✅ '}
-          {toast.type === 'warning' && '⚠️ '}
-          {toast.type === 'error' && '❌ '}
-          {toast.message}
-        </div>
-      )}
+      <Toast toast={toast} />
 
       {/* Page Header */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
@@ -549,11 +424,13 @@ export default function SalesHistory({ onNavigate }) {
             >
               {/* Receipt Header */}
               <div style={{ textAlign: 'center', marginBottom: 8 }}>
-                <h3 style={{ margin: '0 0 4px 0', fontSize: 18, fontWeight: 700, fontFamily: 'Arial, sans-serif' }}>
-                  Nirala Store
-                </h3>
-                <div style={{ fontSize: 12, color: '#4b5563' }}>0321-4874815</div>
-                <div style={{ fontSize: 12, color: '#4b5563' }}>Call & WhatsApp</div>
+                {shop.name && (
+                  <h3 style={{ margin: '0 0 4px 0', fontSize: 18, fontWeight: 700, fontFamily: 'Arial, sans-serif' }}>
+                    {shop.name}
+                  </h3>
+                )}
+                {shop.address && <div style={{ fontSize: 12, color: '#4b5563' }}>{shop.address}</div>}
+                {shop.phone && <div style={{ fontSize: 12, color: '#4b5563' }}>{shop.phone}</div>}
               </div>
 
               <div style={{ borderTop: '1px dashed #6b7280', margin: '8px 0' }} />
@@ -614,11 +491,14 @@ export default function SalesHistory({ onNavigate }) {
                 </span>
               </div>
 
-              <div style={{ borderTop: '1px dashed #6b7280', margin: '8px 0' }} />
-
-              <div style={{ textAlign: 'center', fontSize: 11, color: '#6b7280', marginTop: 8 }}>
-                Thank You For Shopping!
-              </div>
+              {shop.receiptFooter && (
+                <>
+                  <div style={{ borderTop: '1px dashed #6b7280', margin: '8px 0' }} />
+                  <div style={{ textAlign: 'center', fontSize: 11, color: '#6b7280', marginTop: 8 }}>
+                    {shop.receiptFooter}
+                  </div>
+                </>
+              )}
             </div>
 
             {/* Modal Actions */}

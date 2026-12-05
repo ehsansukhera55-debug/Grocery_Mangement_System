@@ -1,5 +1,5 @@
 // src/App.jsx
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Sidebar from './components/Sidebar';
 import Dashboard from './components/Dashboard';
 import ProductList from './components/ProductList';
@@ -8,11 +8,17 @@ import Customers from './components/Customers';
 import Suppliers from './components/Suppliers';
 import Purchases from './components/Purchases';
 import SalesHistory from './components/SalesHistory';
+import Settings from './components/Settings';
+import { loadStoreProfile } from './config/store';
 
 export default function App() {
   // state to track which view is active
   const [view, setView] = useState('dashboard');
-  console.log("🧭 App view =", view);
+
+  // Load the shop's details (name, phone...) once, for the sidebar and receipts
+  useEffect(() => {
+    loadStoreProfile().catch(err => console.error('Could not load shop details', err));
+  }, []);
 
   return (
     <div style={{ display: 'flex', height: '100vh' }}>
@@ -27,6 +33,7 @@ export default function App() {
         {view === 'suppliers' && <Suppliers />}
         {view === 'purchases' && <Purchases />}
         {view === 'sales-history' && <SalesHistory onNavigate={setView} />}
+        {view === 'settings' && <Settings />}
         {/* Keep SalesPanel mounted to preserve active multiple sales sessions and carts */}
         <div style={{ display: view === 'sales' ? 'block' : 'none' }}>
           <SalesPanel isActiveView={view === 'sales'} />

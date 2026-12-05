@@ -1,5 +1,7 @@
 // src/components/Purchases.jsx
 import React, { useEffect, useState } from 'react';
+import Toast, { useToast } from './Toast';
+import { localDateString } from '../utils/date';
 
 export default function Purchases() {
   const [purchases, setPurchases] = useState([]);
@@ -11,7 +13,7 @@ export default function Purchases() {
   // New Purchase Modal State
   const [newModalOpen, setNewModalOpen] = useState(false);
   const [selectedSupplierId, setSelectedSupplierId] = useState('');
-  const [purchaseDate, setPurchaseDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [purchaseDate, setPurchaseDate] = useState(() => localDateString());
   const [purchaseNotes, setPurchaseNotes] = useState('');
   const [purchaseItems, setPurchaseItems] = useState([]);
 
@@ -29,14 +31,8 @@ export default function Purchases() {
   const [loadingDetails, setLoadingDetails] = useState(false);
 
   // Toast notification state
-  const [toast, setToast] = useState({ show: false, message: '', type: 'success' });
+  const [toast, showToast] = useToast();
 
-  function showToast(message, type = 'success') {
-    setToast({ show: true, message, type });
-    setTimeout(() => {
-      setToast({ show: false, message: '', type: 'success' });
-    }, 3000);
-  }
 
   useEffect(() => {
     loadPurchases();
@@ -80,7 +76,7 @@ export default function Purchases() {
       try { document.activeElement.blur(); } catch (_) {}
     }
     setSelectedSupplierId('');
-    setPurchaseDate(new Date().toISOString().split('T')[0]);
+    setPurchaseDate(localDateString());
     setPurchaseNotes('');
     setPurchaseItems([]);
     setCurrentItemProdId('');
@@ -239,33 +235,7 @@ export default function Purchases() {
   return (
     <div style={{ padding: 20, maxWidth: 1200, margin: '0 auto' }}>
       {/* Toast Notification */}
-      {toast.show && (
-        <div
-          style={{
-            position: 'fixed',
-            top: '20px',
-            right: '20px',
-            background:
-              toast.type === 'success'
-                ? '#22c55e'
-                : toast.type === 'warning'
-                ? '#f59e0b'
-                : '#ef4444',
-            color: '#fff',
-            padding: '12px 20px',
-            borderRadius: '8px',
-            fontWeight: '600',
-            zIndex: 10001,
-            boxShadow: '0 4px 12px rgba(0,0,0,0.2)',
-            minWidth: '220px'
-          }}
-        >
-          {toast.type === 'success' && '✅ '}
-          {toast.type === 'warning' && '⚠️ '}
-          {toast.type === 'error' && '❌ '}
-          {toast.message}
-        </div>
-      )}
+      <Toast toast={toast} />
 
       {/* Header */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>

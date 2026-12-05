@@ -30,7 +30,6 @@ contextBridge.exposeInMainWorld('api', {
     add: (sale) => ipcRenderer.invoke('sales:add', sale),
     get: (range) => ipcRenderer.invoke('sales:get', range),
     getDetails: (id) => ipcRenderer.invoke('sales:getDetails', id),
-    clear: () => ipcRenderer.invoke('sales:clear'),
   },
   purchases: {
     add: (purchase) => ipcRenderer.invoke('purchases:add', purchase),
@@ -40,6 +39,11 @@ contextBridge.exposeInMainWorld('api', {
   stats: {
     get: () => ipcRenderer.invoke('stats:get'),
     getDashboard: (filter) => ipcRenderer.invoke('stats:getDashboard', filter),
+    resetDashboard: () => ipcRenderer.invoke('stats:resetDashboard'),
+  },
+  settings: {
+    getStoreProfile: () => ipcRenderer.invoke('settings:getStoreProfile'),
+    updateStoreProfile: (profile) => ipcRenderer.invoke('settings:updateStoreProfile', profile),
   },
   // convenience aliases
   getProducts: () => ipcRenderer.invoke('products:get'),
@@ -48,5 +52,5 @@ contextBridge.exposeInMainWorld('api', {
   deleteProduct: (id) => ipcRenderer.invoke('products:delete', id),
   getStats: () => ipcRenderer.invoke('stats:get'),
   getDashboardStats: (filter) => ipcRenderer.invoke('stats:getDashboard', filter),
-  clearSales: () => ipcRenderer.invoke('sales:clear'),
+  resetDashboard: () => ipcRenderer.invoke('stats:resetDashboard'),
 });

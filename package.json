@@ -1,17 +1,20 @@
 {
-  "name": "nirala-store",
+  "name": "cartly",
+  "productName": "Cartly",
   "version": "1.0.0",
-  "description": "Nirala Store — A complete grocery store management system built with Electron and React.",
+  "description": "Cartly — a complete point-of-sale and store management system for shops, built with Electron and React.",
   "main": "public/electron-main.js",
   "scripts": {
     "dev": "concurrently -k \"vite\" \"wait-on http://127.0.0.1:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron ./public/electron-main.js\"",
     "build:renderer": "vite build",
     "build": "npm run build:renderer && electron-builder",
-    "start": "cross-env NODE_ENV=production electron ./public/electron-main.js"
+    "start": "cross-env NODE_ENV=production electron ./public/electron-main.js",
+    "test": "cross-env ELECTRON_RUN_AS_NODE=1 electron tests/db.test.js",
+    "postinstall": "electron-builder install-app-deps"
   },
   "build": {
-    "appId": "com.niralastore.app",
-    "productName": "Nirala Store",
+    "appId": "com.cartly.pos",
+    "productName": "Cartly",
     "directories": {
       "buildResources": "assets",
       "output": "dist_electron"
@@ -21,8 +24,14 @@
       "public/**/*"
     ],
     "win": {
-      "target": "nsis",
-      "icon": "assets/icon.ico"
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Cartly"
     }
   },
   "dependencies": {
@@ -36,7 +45,6 @@
     "cross-env": "^7.0.3",
     "electron": "^38.3.0",
     "electron-builder": "^26.0.12",
-    "electron-rebuild": "^3.2.9",
     "vite": "^7.1.10",
     "wait-on": "^9.0.1"
   }

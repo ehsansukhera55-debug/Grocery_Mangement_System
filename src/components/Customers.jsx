@@ -1,5 +1,7 @@
 // src/components/Customers.jsx
 import React, { useEffect, useState, useRef } from 'react';
+import Toast, { useToast } from './Toast';
+import { printReceipt } from '../utils/receipt';
 
 export default function Customers() {
   const [customers, setCustomers] = useState([]);
@@ -32,17 +34,11 @@ export default function Customers() {
   const [loadingSale, setLoadingSale] = useState(false);
 
   // Toast notification
-  const [toast, setToast] = useState({ show: false, message: '', type: 'success' });
+  const [toast, showToast] = useToast();
 
   const searchTimeoutRef = useRef(null);
   const nameInputRef = useRef(null);
 
-  function showToast(message, type = 'success') {
-    setToast({ show: true, message, type });
-    setTimeout(() => {
-      setToast({ show: false, message: '', type: 'success' });
-    }, 3000);
-  }
 
   useEffect(() => {
     loadCustomers();
@@ -212,84 +208,15 @@ export default function Customers() {
 
   function printSaleReceipt(sale) {
     if (!sale) return;
-    const billWindow = window.open('', '', 'width=400,height=700');
-    billWindow.document.write(`
-      <html>
-      <head>
-        <title>Nirala Store Bill #${sale.id}</title>
-        <style>
-          body{ font-family: Arial, sans-serif; padding:15px; font-size:14px; }
-          .center{ text-align:center; }
-          hr{ border:none; border-top:1px dashed #000; margin:8px 0; }
-          table{ width:100%; border-collapse:collapse; }
-          td{ padding:4px 0; }
-          .total{ font-size:18px; font-weight:bold; }
-        </style>
-      </head>
-      <body>
-        <div class="center">
-          <h2>Nirala Store</h2>
-          <div>0321-4874815</div>
-          <div>Call & WhatsApp</div>
-        </div>
-        <hr>
-        <div>Invoice: #${sale.id}</div>
-        <div>Customer: ${sale.customer_name || 'Walk-in Customer'}</div>
-        ${sale.customer_phone ? `<div>Phone: ${sale.customer_phone}</div>` : ''}
-        <div>Pricing: ${sale.pricing_tier === 'wholesale' ? 'Wholesale' : 'Retail'}</div>
-        <div>Date: ${new Date(sale.date).toLocaleString()}</div>
-        <hr>
-        <table>
-          ${(sale.items || []).map(item => `
-            <tr>
-              <td>${item.product_name || 'Item'} x ${item.quantity}</td>
-              <td style="text-align:right">Rs ${(item.quantity * item.unit_price).toFixed(2)}</td>
-            </tr>
-          `).join('')}
-        </table>
-        <hr>
-        <div class="total">Total: Rs ${Number(sale.total_amount || 0).toFixed(2)}</div>
-        <hr>
-        <div class="center">Thank You For Shopping!</div>
-      </body>
-      </html>
-    `);
-    billWindow.document.close();
-    billWindow.focus();
-    billWindow.print();
-    billWindow.close();
+    if (!printReceipt(sale)) {
+      showToast('Could not open the print window', 'error');
+    }
   }
 
   return (
     <div style={{ padding: 20 }}>
       {/* Toast Notification */}
-      {toast.show && (
-        <div
-          style={{
-            position: 'fixed',
-            top: '20px',
-            right: '20px',
-            background:
-              toast.type === 'success'
-                ? '#22c55e'
-                : toast.type === 'warning'
-                ? '#f59e0b'
-                : '#ef4444',
-            color: '#fff',
-            padding: '12px 20px',
-            borderRadius: '8px',
-            fontWeight: '600',
-            zIndex: 10000,
-            boxShadow: '0 4px 12px rgba(0,0,0,0.2)',
-            minWidth: '220px'
-          }}
-        >
-          {toast.type === 'success' && '✅ '}
-          {toast.type === 'warning' && '⚠️ '}
-          {toast.type === 'error' && '❌ '}
-          {toast.message}
-        </div>
-      )}
+      <Toast toast={toast} />
 
       {/* Header */}
       <div className="header">

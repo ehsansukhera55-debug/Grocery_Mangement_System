@@ -1,5 +1,6 @@
 // src/components/Suppliers.jsx
 import React, { useEffect, useState, useRef } from 'react';
+import Toast, { useToast } from './Toast';
 
 export default function Suppliers() {
   const [suppliers, setSuppliers] = useState([]);
@@ -31,17 +32,11 @@ export default function Suppliers() {
   const [deleteNotice, setDeleteNotice] = useState({ show: false, message: '' });
 
   // Toast notification
-  const [toast, setToast] = useState({ show: false, message: '', type: 'success' });
+  const [toast, showToast] = useToast();
 
   const searchTimeoutRef = useRef(null);
   const nameInputRef = useRef(null);
 
-  function showToast(message, type = 'success') {
-    setToast({ show: true, message, type });
-    setTimeout(() => {
-      setToast({ show: false, message, type: 'success' });
-    }, 3000);
-  }
 
   useEffect(() => {
     loadSuppliers();
@@ -234,33 +229,7 @@ export default function Suppliers() {
   return (
     <div style={{ padding: 20 }}>
       {/* Toast Notification */}
-      {toast.show && (
-        <div
-          style={{
-            position: 'fixed',
-            top: '20px',
-            right: '20px',
-            background:
-              toast.type === 'success'
-                ? '#22c55e'
-                : toast.type === 'warning'
-                ? '#f59e0b'
-                : '#ef4444',
-            color: '#fff',
-            padding: '12px 20px',
-            borderRadius: '8px',
-            fontWeight: '600',
-            zIndex: 10000,
-            boxShadow: '0 4px 12px rgba(0,0,0,0.2)',
-            minWidth: '220px'
-          }}
-        >
-          {toast.type === 'success' && '✅ '}
-          {toast.type === 'warning' && '⚠️ '}
-          {toast.type === 'error' && '❌ '}
-          {toast.message}
-        </div>
-      )}
+      <Toast toast={toast} />
 
       {/* Delete Notice Modal (Protected deletion message) */}
       {deleteNotice.show && (

@@ -1,5 +1,6 @@
 // src/components/ProductList.jsx
 import React, { useEffect, useRef, useState } from 'react';
+import Toast, { useToast } from './Toast';
 
 export default function ProductList() {
   const [products, setProducts] = useState([]);
@@ -34,7 +35,7 @@ export default function ProductList() {
   const [savingSupplier, setSavingSupplier] = useState(false);
 
   // Toast notification state
-  const [toast, setToast] = useState({ show: false, message: '', type: 'success' });
+  const [toast, showToast] = useToast();
 
   const nameInputRef = useRef(null);
   const scanInputRef = useRef(null);
@@ -42,12 +43,6 @@ export default function ProductList() {
   const scanTimeoutRef = useRef(null);
   const lastScanTimeRef = useRef(0);
 
-  function showToast(message, type = 'success') {
-    setToast({ show: true, message, type });
-    setTimeout(() => {
-      setToast({ show: false, message: '', type: 'success' });
-    }, 3000);
-  }
 
   useEffect(() => {
     fetchProducts();
@@ -321,33 +316,7 @@ export default function ProductList() {
   return (
     <div style={{ padding: 20 }}>
       {/* Toast Notification */}
-      {toast.show && (
-        <div
-          style={{
-            position: 'fixed',
-            top: '20px',
-            right: '20px',
-            background:
-              toast.type === 'success'
-                ? '#22c55e'
-                : toast.type === 'warning'
-                ? '#f59e0b'
-                : '#ef4444',
-            color: '#fff',
-            padding: '12px 20px',
-            borderRadius: '8px',
-            fontWeight: '600',
-            zIndex: 10001,
-            boxShadow: '0 4px 12px rgba(0,0,0,0.2)',
-            minWidth: '220px'
-          }}
-        >
-          {toast.type === 'success' && '✅ '}
-          {toast.type === 'warning' && '⚠️ '}
-          {toast.type === 'error' && '❌ '}
-          {toast.message}
-        </div>
-      )}
+      <Toast toast={toast} />
 
       {/* Page Header matching Customers module */}
       <div className="header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>

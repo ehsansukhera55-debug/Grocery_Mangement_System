@@ -1,25 +1,46 @@
 // src/components/Sidebar.jsx
 import React from "react";
+import { APP_NAME, useStoreProfile } from "../config/store";
+
+const NAV_ITEMS = [
+  { view: "dashboard", label: "📊 Dashboard" },
+  { view: "products", label: "🧾 Products" },
+  { view: "customers", label: "👥 Customers" },
+  { view: "suppliers", label: "🏷 Suppliers" },
+  { view: "purchases", label: "🛒 Purchases" },
+  { view: "sales", label: "💳 Sales" },
+  { view: "sales-history", label: "📜 Sales History" },
+];
 
 export default function Sidebar({ active, onNavigate }) {
+  const shop = useStoreProfile();
+
+  const navItem = ({ view, label }) => (
+    <div key={view} className={`nav-item ${active === view ? "active" : ""}`} onClick={() => onNavigate(view)}>
+      {label}
+    </div>
+  );
+
   return (
     <aside className="sidebar">
       <div className="logo">
-        <div style={{ width: 36, height: 36, background: "#fff", borderRadius: 6 }}></div>
-        <div>
-          <div>Grocery Store</div>
-          <div style={{ fontSize: 12, opacity: 0.85 }}>Management System</div>
+        <img src="./icon.png" alt={`${APP_NAME} logo`} style={{ width: 40, height: 40, flexShrink: 0 }} />
+        <div style={{ minWidth: 0 }}>
+          <div>{APP_NAME}</div>
+          <div
+            style={{ fontSize: 12, opacity: 0.85, fontWeight: 500, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+            title={shop.name || "Point of Sale"}
+          >
+            {shop.name || "Point of Sale"}
+          </div>
         </div>
       </div>
 
-      <div className={`nav-item ${active === "dashboard" ? "active" : ""}`} onClick={() => onNavigate("dashboard")}>📊 Dashboard</div>
-      <div className={`nav-item ${active === "products" ? "active" : ""}`} onClick={() => onNavigate("products")}>🧾 Products</div>
-      <div className={`nav-item ${active === "customers" ? "active" : ""}`} onClick={() => onNavigate("customers")}>👥 Customers</div>
-      <div className={`nav-item ${active === "suppliers" ? "active" : ""}`} onClick={() => onNavigate("suppliers")}>🏷 Suppliers</div>
-      <div className={`nav-item ${active === "purchases" ? "active" : ""}`} onClick={() => onNavigate("purchases")}>🛒 Purchases</div>
-      <div className={`nav-item ${active === "sales" ? "active" : ""}`} onClick={() => onNavigate("sales")}>💳 Sales</div>
-      <div className={`nav-item ${active === "sales-history" ? "active" : ""}`} onClick={() => onNavigate("sales-history")}>📜 Sales History</div>
+      {NAV_ITEMS.map(navItem)}
+
+      <div style={{ marginTop: "auto" }}>
+        {navItem({ view: "settings", label: "⚙️ Settings" })}
+      </div>
     </aside>
   );
 }
-

@@ -6,8 +6,10 @@ const path = require('path');
 const fs = require('fs');
 const { app } = require('electron');
 
-const dbDir = app ? app.getPath('userData') : path.join(__dirname, '..', 'database');
-const dbPath = path.join(dbDir, 'grocery.db');
+// GROCERY_DB_DIR lets tests point at a throwaway folder instead of the real database.
+const dbDir = process.env.GROCERY_DB_DIR
+  || (app ? app.getPath('userData') : path.join(__dirname, '..', 'database'));
+const dbPath = path.join(dbDir, 'cartly.db');
 
 if (!fs.existsSync(dbDir)) {
   fs.mkdirSync(dbDir, { recursive: true });
@@ -115,6 +117,12 @@ function init() {
     FOREIGN KEY(product_id) REFERENCES products(id)
   );`).run();
 
+  // Table: settings (simple key/value store, e.g. when the Dashboard was last reset)
+  db.prepare(`CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT
+  );`).run();
+
   // Backwards compatibility: ensure columns exist on products
   const prodCols = db.prepare(`PRAGMA table_info(products);`).all().map(c => c.name);
   if (!prodCols.includes('purchase_price')) {
@@ -168,8 +176,27 @@ function init() {
   if (!salesCols.includes('pricing_tier')) {
     db.prepare(`ALTER TABLE sales ADD COLUMN pricing_tier TEXT DEFAULT 'retail';`).run();
   }
+
+  // Each sale line remembers the product's cost at the moment of sale, so later purchases
+  // (which update products.purchase_price) no longer rewrite the profit of past sales.
+  // Sales made before this column existed can only be filled with today's cost.
+  const saleItemCols = db.prepare(`PRAGMA table_info(sales_items);`).all().map(c => c.name);
+  if (!saleItemCols.includes('unit_cost')) {
+    db.transaction(() => {
+      db.prepare(`ALTER TABLE sales_items ADD COLUMN unit_cost REAL;`).run();
+      db.prepare(`
+        UPDATE sales_items
+        SET unit_cost = (SELECT purchase_price FROM products WHERE products.id = sales_items.product_id)
+        WHERE unit_cost IS NULL
+      `).run();
+    })();
+  }
 }
 init();
+
+// Profit per sale line: uses the cost saved with the sale, falling back to the product's
+// current cost only for a line whose cost was never recorded.
+const LINE_PROFIT_SQL = `(si.unit_price - COALESCE(si.unit_cost, p.purchase_price, 0)) * si.quantity`;
 
 /* --------------------------- Product functions --------------------------- */
 function getProducts() {
@@ -182,8 +209,15 @@ function getProducts() {
   `).all();
 }
 
+const insertStockHistoryStmt = db.prepare('INSERT INTO stock_history (product_id, change_qty, note) VALUES (?,?,?)');
+
 function addProduct(p) {
+  return db.transaction(() => addProductTx(p))();
+}
+
+function addProductTx(p) {
   const cleanSku = p.sku ? String(p.sku).trim() : null;
+  const stockQty = Number(p.stock_qty) || 0;
 
   if (cleanSku) {
     // 1. Check if another ACTIVE product already uses this barcode/SKU
@@ -207,15 +241,24 @@ function addProduct(p) {
     price: Number(p.price) || 0,
     purchase_price: Number(p.purchase_price) || 0,
     wholesale_price: Number(p.wholesale_price) || 0,
-    stock_qty: p.stock_qty || 0,
+    stock_qty: stockQty,
     reorder_level: p.reorder_level || 0,
     supplier_id: p.supplier_id ? Number(p.supplier_id) : null
   });
+  if (stockQty !== 0) {
+    insertStockHistoryStmt.run(info.lastInsertRowid, stockQty, 'Opening stock');
+  }
   return { id: info.lastInsertRowid, ...p };
 }
 
 function updateProduct(p) {
+  return db.transaction(() => updateProductTx(p))();
+}
+
+function updateProductTx(p) {
   const cleanSku = p.sku ? String(p.sku).trim() : null;
+  const newStockQty = Number(p.stock_qty) || 0;
+  const current = db.prepare('SELECT stock_qty FROM products WHERE id = ? AND is_active = 1').get(p.id);
 
   if (cleanSku) {
     // 1. Check if another ACTIVE product already uses this barcode/SKU
@@ -241,10 +284,13 @@ function updateProduct(p) {
     price: Number(p.price) || 0,
     purchase_price: Number(p.purchase_price) || 0,
     wholesale_price: Number(p.wholesale_price) || 0,
-    stock_qty: p.stock_qty || 0,
+    stock_qty: newStockQty,
     reorder_level: p.reorder_level || 0,
     supplier_id: p.supplier_id ? Number(p.supplier_id) : null
   });
+  if (current && newStockQty !== current.stock_qty) {
+    insertStockHistoryStmt.run(p.id, newStockQty - current.stock_qty, 'Manual stock adjustment (product edit)');
+  }
   return p;
 }
 
@@ -547,25 +593,54 @@ function addSale(sale) {
 
   const custName = (sale.customer_name || 'Walk-in Customer').trim();
   const saleDate = sale.date || new Date().toISOString();
-  const totalAmount = Number(sale.total_amount || 0);
   const pricingTier = sale.pricing_tier === 'wholesale' ? 'wholesale' : 'retail';
 
+  const getProduct = db.prepare('SELECT id, name, stock_qty, purchase_price FROM products WHERE id = ? AND is_active = 1');
   const insertSale = db.prepare('INSERT INTO sales (customer_id, customer_name, date, total_amount, pricing_tier) VALUES (?,?,?,?,?)');
-  const insertItem = db.prepare('INSERT INTO sales_items (sale_id, product_id, quantity, unit_price) VALUES (?,?,?,?)');
+  const insertItem = db.prepare('INSERT INTO sales_items (sale_id, product_id, quantity, unit_price, unit_cost) VALUES (?,?,?,?,?)');
   const updateStock = db.prepare('UPDATE products SET stock_qty = stock_qty - ? WHERE id = ?');
-  const insertHistory = db.prepare('INSERT INTO stock_history (product_id, change_qty, note) VALUES (?,?,?)');
 
   const trx = db.transaction((data) => {
+    // 1. Validate every line before writing anything
+    const lines = data.items.map(item => {
+      const product = getProduct.get(Number(item.product_id));
+      if (!product) {
+        throw new Error(`A product in this cart (ID ${item.product_id}) no longer exists. Remove it and try again.`);
+      }
+      const qty = Number(item.quantity);
+      if (!Number.isInteger(qty) || qty <= 0) {
+        throw new Error(`Quantity for "${product.name}" must be a whole number greater than 0.`);
+      }
+      const unitPrice = Number(item.unit_price);
+      if (!Number.isFinite(unitPrice) || unitPrice < 0) {
+        throw new Error(`Price for "${product.name}" is not valid.`);
+      }
+      return { product, qty, unitPrice };
+    });
+
+    // 2. Stock check (the cashier can override after confirming, via allow_oversell)
+    if (!data.allow_oversell) {
+      const wanted = new Map();
+      for (const l of lines) {
+        const prev = wanted.get(l.product.id) || { product: l.product, qty: 0 };
+        wanted.set(l.product.id, { product: l.product, qty: prev.qty + l.qty });
+      }
+      const short = [...wanted.values()].filter(w => w.qty > w.product.stock_qty);
+      if (short.length > 0) {
+        const list = short.map(w => `${w.product.name} (in stock: ${w.product.stock_qty}, in cart: ${w.qty})`).join(', ');
+        throw new Error(`Not enough stock for: ${list}`);
+      }
+    }
+
+    // 3. The total is calculated here from the validated lines, never taken from the screen
+    const totalAmount = Math.round(lines.reduce((sum, l) => sum + l.qty * l.unitPrice, 0) * 100) / 100;
+
     const info = insertSale.run(custId, custName, saleDate, totalAmount, pricingTier);
     const saleId = info.lastInsertRowid;
-    for (const item of data.items) {
-      const prodId = Number(item.product_id);
-      const qty = Number(item.quantity) || 1;
-      const unitPrice = Number(item.unit_price) || 0;
-
-      insertItem.run(saleId, prodId, qty, unitPrice);
-      updateStock.run(qty, prodId);
-      insertHistory.run(prodId, -qty, `Sale #${saleId}`);
+    for (const l of lines) {
+      insertItem.run(saleId, l.product.id, l.qty, l.unitPrice, Number(l.product.purchase_price) || 0);
+      updateStock.run(l.qty, l.product.id);
+      insertStockHistoryStmt.run(l.product.id, -l.qty, `Sale #${saleId}`);
     }
     return saleId;
   });
@@ -644,98 +719,129 @@ function getSaleDetails(saleId) {
   return { ...sale, items };
 }
 
-/* Clear sales (delete sales and sales_items) */
-function clearSales() {
-  db.prepare('DELETE FROM sales_items').run();
-  db.prepare('DELETE FROM sales').run();
-  return true;
+/* --------------------------- Settings --------------------------- */
+function getSetting(key) {
+  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+  return row ? row.value : null;
+}
+
+function setSetting(key, value) {
+  db.prepare(`
+    INSERT INTO settings (key, value) VALUES (?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+  `).run(key, value);
+}
+
+/* --------------------------- Shop profile (printed on receipts) --------------------------- */
+// Each shop that buys Cartly enters its own details in Settings.
+const STORE_PROFILE_FIELDS = {
+  name: { key: 'store_name', label: 'Shop name', max: 80 },
+  phone: { key: 'store_phone', label: 'Phone', max: 40 },
+  address: { key: 'store_address', label: 'Address', max: 160 },
+  receiptFooter: { key: 'receipt_footer', label: 'Receipt message', max: 120, defaultValue: 'Thank You For Shopping!' },
+};
+
+function getStoreProfile() {
+  const profile = {};
+  for (const [field, { key, defaultValue = '' }] of Object.entries(STORE_PROFILE_FIELDS)) {
+    const value = getSetting(key);
+    profile[field] = value === null ? defaultValue : value;
+  }
+  return profile;
+}
+
+function updateStoreProfile(input = {}) {
+  if (!String(input.name ?? '').trim()) throw new Error('Shop name is required');
+
+  db.transaction(() => {
+    for (const [field, { key, label, max }] of Object.entries(STORE_PROFILE_FIELDS)) {
+      const value = String(input[field] ?? '').trim();
+      if (value.length > max) throw new Error(`${label} is too long (maximum ${max} characters)`);
+      setSetting(key, value);
+    }
+  })();
+  return getStoreProfile();
 }
 
 /* --------------------------- Stats --------------------------- */
+// "Clear All Sales" on the Dashboard only sets a reset point. Dashboard sales figures count
+// sales made after it; nothing is deleted, so bills stay in Sales History and customer
+// history, and stock is not touched.
+const DASHBOARD_RESET_KEY = 'dashboard_reset_at';
+
+function resetDashboard() {
+  const resetAt = new Date().toISOString();
+  setSetting(DASHBOARD_RESET_KEY, resetAt);
+  return { dashboardResetAt: resetAt };
+}
+
+// Sales, transactions, profit and units sold for sales dated from..to (either may be null).
+function salesSummary(from, to) {
+  const conditions = [];
+  const params = [];
+  if (from) { conditions.push('s.date >= ?'); params.push(from); }
+  if (to) { conditions.push('s.date <= ?'); params.push(to); }
+  const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+
+  const totals = db.prepare(
+    `SELECT IFNULL(SUM(s.total_amount), 0) AS sales, COUNT(*) AS transactions FROM sales s ${where}`
+  ).get(...params);
+  const lines = db.prepare(
+    `SELECT IFNULL(SUM(${LINE_PROFIT_SQL}), 0) AS profit,
+            IFNULL(SUM(si.quantity), 0) AS itemsSold
+     FROM sales_items si
+     JOIN sales s ON s.id = si.sale_id
+     LEFT JOIN products p ON p.id = si.product_id
+     ${where}`
+  ).get(...params);
+
+  return { sales: totals.sales, transactions: totals.transactions, profit: lines.profit, itemsSold: lines.itemsSold };
+}
+
+// ISO date strings compare correctly as text, so the later one is simply the larger string.
+const laterOf = (a, b) => (!a ? b : !b ? a : (a > b ? a : b));
+
 function getStats() {
   const totalProducts = db.prepare('SELECT COUNT(*) as cnt FROM products WHERE is_active = 1').get().cnt;
   const lowStock = db.prepare('SELECT COUNT(*) as cnt FROM products WHERE is_active = 1 AND stock_qty <= reorder_level').get().cnt;
-  const totalSales = db.prepare('SELECT IFNULL(SUM(total_amount),0) as sum FROM sales').get().sum;
+  const sinceReset = salesSummary(getSetting(DASHBOARD_RESET_KEY), null);
 
-  // totalProfit: sum over sales_items (unit_price - purchase_price) * quantity
-  const totalProfitRow = db.prepare(
-    `SELECT IFNULL(SUM( (si.unit_price - p.purchase_price) * si.quantity ), 0) as profit
-     FROM sales_items si
-     JOIN products p ON p.id = si.product_id`
-  ).get();
-  const totalProfit = totalProfitRow ? totalProfitRow.profit : 0;
-
-  return { totalProducts, lowStock, totalSales, totalProfit };
+  return { totalProducts, lowStock, totalSales: sinceReset.sales, totalProfit: sinceReset.profit };
 }
 
 function getDashboardStats(startDate, endDate) {
-  // 1. All-time statistics (never affected by date filter)
-  const totalSalesRow = db.prepare('SELECT IFNULL(SUM(total_amount), 0) as sum, COUNT(*) as cnt FROM sales').get();
-  const totalSales = totalSalesRow ? totalSalesRow.sum : 0;
-  const totalTransactions = totalSalesRow ? totalSalesRow.cnt : 0;
+  const resetAt = getSetting(DASHBOARD_RESET_KEY);
 
-  const totalProfitRow = db.prepare(
-    `SELECT IFNULL(SUM( (si.unit_price - p.purchase_price) * si.quantity ), 0) as profit
-     FROM sales_items si
-     JOIN products p ON p.id = si.product_id`
-  ).get();
-  const totalProfit = totalProfitRow ? totalProfitRow.profit : 0;
+  // 1. Overall sales figures (since the last reset, or since the beginning if never reset)
+  const overall = salesSummary(resetAt, null);
 
+  // 2. Period figures: the chosen range, but never before the last reset
+  const period = (startDate && endDate) ? salesSummary(laterOf(startDate, resetAt), endDate) : overall;
+
+  // 3. Store counts and current inventory status (not affected by dates or resets)
   const totalProducts = db.prepare('SELECT COUNT(*) as cnt FROM products WHERE is_active = 1').get().cnt;
   const totalCustomers = db.prepare('SELECT COUNT(*) as cnt FROM customers WHERE is_active = 1').get().cnt;
   const totalSuppliers = db.prepare('SELECT COUNT(*) as cnt FROM suppliers WHERE is_active = 1').get().cnt;
-
-  // 2. Current inventory status (current low stock, unaffected by sales date)
   const lowStock = db.prepare('SELECT COUNT(*) as cnt FROM products WHERE is_active = 1 AND stock_qty <= reorder_level').get().cnt;
-
-  // 3. Period-based statistics (filtered by completed sales within date range)
-  let periodSales = 0;
-  let periodProfit = 0;
-  let periodProductsSold = 0;
-  let periodTransactions = 0;
-
-  if (startDate && endDate) {
-    const periodSalesRow = db.prepare(
-      'SELECT IFNULL(SUM(total_amount), 0) as sum, COUNT(*) as cnt FROM sales WHERE date >= ? AND date <= ?'
-    ).get(startDate, endDate);
-    periodSales = periodSalesRow ? periodSalesRow.sum : 0;
-    periodTransactions = periodSalesRow ? periodSalesRow.cnt : 0;
-
-    const periodProfitRow = db.prepare(
-      `SELECT IFNULL(SUM( (si.unit_price - p.purchase_price) * si.quantity ), 0) as profit,
-              IFNULL(SUM(si.quantity), 0) as items_sold
-       FROM sales_items si
-       JOIN sales s ON s.id = si.sale_id
-       JOIN products p ON p.id = si.product_id
-       WHERE s.date >= ? AND s.date <= ?`
-    ).get(startDate, endDate);
-    periodProfit = periodProfitRow ? periodProfitRow.profit : 0;
-    periodProductsSold = periodProfitRow ? periodProfitRow.items_sold : 0;
-  } else {
-    // If no range provided, default to all-time for the period values
-    periodSales = totalSales;
-    periodProfit = totalProfit;
-    periodTransactions = totalTransactions;
-
-    const itemsSoldRow = db.prepare('SELECT IFNULL(SUM(quantity), 0) as items_sold FROM sales_items').get();
-    periodProductsSold = itemsSoldRow ? itemsSoldRow.items_sold : 0;
-  }
 
   return {
     // Period Overview
-    periodSales,
-    periodProfit,
-    periodProductsSold,
-    periodTransactions,
+    periodSales: period.sales,
+    periodProfit: period.profit,
+    periodProductsSold: period.itemsSold,
+    periodTransactions: period.transactions,
     lowStock,
 
-    // All-time Overview
-    totalSales,
-    totalProfit,
-    totalTransactions,
+    // Overall Overview
+    totalSales: overall.sales,
+    totalProfit: overall.profit,
+    totalTransactions: overall.transactions,
     totalProducts,
     totalCustomers,
-    totalSuppliers
+    totalSuppliers,
+
+    // When the Dashboard was last reset (null = never)
+    dashboardResetAt: resetAt
   };
 }
 
@@ -907,6 +1013,8 @@ module.exports = {
   getPurchaseDetails,
   getStats,
   getDashboardStats,
-  clearSales,
+  resetDashboard,
+  getStoreProfile,
+  updateStoreProfile,
   _db: db
 };
